@@ -188,7 +188,11 @@ services:
       ROLE: planner
       NODE_NAME: ${NODE_NAME:-node-a}-planner
       NATS_NKEYS_SEED: /secrets/${NODE_NAME:-node-a}-planner.nk
-      MODEL_PLANNER: ${MODEL_PLANNER:-qwen2.5:7b}
+      # Planner gets its own endpoint (like the critic): the planner prompt is
+      # long (roadmap/docs + schema), so it must not ride Ollama's CPU fallback.
+      INFERENCE_PROVIDER: ${PLANNER_INFERENCE_PROVIDER:-openai}
+      INFERENCE_BASE_URL: ${PLANNER_INFERENCE_BASE_URL:-http://host.docker.internal:8092}
+      MODEL_PLANNER: ${MODEL_PLANNER:-bonsai25-27b}
     volumes:
       - ./workspace:/workspace
       - ./data:/app/data

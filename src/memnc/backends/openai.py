@@ -3,11 +3,89 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from typing import Any
 
 import httpx
 
 from . import ChatResult, ToolCall, endpoint, parse_arguments, request_json
+
+log = logging.getLogger(__name__)
+
+
+def _repair_arguments(raw: str) -> tuple[dict[str, Any], str | None]:
+    """Best-effort parse of a tool-call ``arguments`` string.
+
+    Reasoning models served by llama.cpp can cut the argument JSON mid-object
+    when ``num_predict`` runs out, and some templates wrap it in markdown.
+    Returns ``(arguments, problem)``; ``problem`` is a short reason when the
+    payload could not be understood at all.
+    """
+
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[A-Za-z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+    if not text:
+        return {}, "empty arguments"
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed, None
+    if parsed is not None:
+        return {}, f"arguments are {type(parsed).__name__}, expected object"
+
+    start = text.find("{")
+    if start >= 0:
+        candidate = text[start:]
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(candidate)
+            if isinstance(parsed, dict):
+                return parsed, None
+        except json.JSONDecodeError:
+            pass
+        # Truncated object: close the open string/brackets and retry.
+        open_string = False
+        escaped = False
+        stack: list[str] = []
+        for ch in candidate:
+            if open_string:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    open_string = False
+                continue
+            if ch == '"':
+                open_string = True
+            elif ch in "{[":
+                stack.append("}" if ch == "{" else "]")
+            elif ch in "}]" and stack:
+                stack.pop()
+        repaired = candidate + ('"' if open_string else "") + "".join(reversed(stack))
+        try:
+            parsed = json.loads(repaired)
+            if isinstance(parsed, dict):
+                return parsed, None
+        except json.JSONDecodeError:
+            pass
+    return {}, f"unparseable arguments: {text[:200]!r}"
+
+
+def _required_by_tool(tools: list[dict[str, Any]] | None) -> dict[str, list[str]]:
+    required: dict[str, list[str]] = {}
+    for tool in tools or []:
+        function = tool.get("function") or {}
+        name = function.get("name")
+        if not name:
+            continue
+        schema = function.get("parameters") or {}
+        required[name] = list(schema.get("required") or [])
+    return required
 
 
 class OpenAIBackend:
@@ -67,14 +145,27 @@ class OpenAIBackend:
         choices = data.get("choices") or [{}]
         message = choices[0].get("message") or {}
         calls: list[ToolCall] = []
+        required = _required_by_tool(tools if tools else None)
         for raw in message.get("tool_calls") or []:
             function = raw.get("function") or {}
             arguments = function.get("arguments")
             if isinstance(arguments, str):
-                try:
-                    arguments = json.loads(arguments or "{}")
-                except json.JSONDecodeError:
-                    arguments = {}
+                arguments, problem = _repair_arguments(arguments)
+                if problem:
+                    log.warning(
+                        "tool call %r from %s: %s",
+                        function.get("name", ""),
+                        model or "model",
+                        problem,
+                    )
+            missing = [key for key in required.get(function.get("name", ""), []) if key not in (arguments or {})]
+            if missing:
+                log.warning(
+                    "tool call %r from %s is missing required argument(s) %s",
+                    function.get("name", ""),
+                    model or "model",
+                    ", ".join(missing),
+                )
             calls.append(
                 ToolCall(
                     id=raw.get("id") or f"call_{len(calls)}",
