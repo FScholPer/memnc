@@ -7,6 +7,7 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Awaitable, Callable
@@ -331,6 +332,110 @@ async def cmd_similar(args: argparse.Namespace, settings: Settings) -> int:
         return 0
     finally:
         await bus.close()
+
+
+def _sim_store(settings: Settings):
+    """Load the SIM file next to the experience store."""
+    from memnc.sim import SimStore, default_path
+
+    return SimStore.load(default_path(settings.experience_store_path))
+
+
+async def _sim_observations(settings: Settings):
+    from memnc.observations import TaskObservation
+
+    bus = Bus(settings)
+    await bus.connect()
+    try:
+        raw = await bus.list_observations()
+    finally:
+        await bus.close()
+    out = []
+    for item in raw:
+        try:
+            out.append(TaskObservation.model_validate(item))
+        except Exception:  # noqa: BLE001 - old schema versions are skipped
+            continue
+    return out
+
+
+async def cmd_sim_list(args: argparse.Namespace, settings: Settings) -> int:
+    """SIM problems: root cause, edit count, observed failures, last verdict."""
+    store = _sim_store(settings)
+    rows = store.problems()
+    if not rows:
+        print("SIM: empty - run `meshctl sim sync` and `meshctl sim record ...`")
+        return 0
+    for r in rows:
+        print(
+            f"{r['root_cause']:<32} edits={r['edits']:<2} observed={r['observed']:<3} "
+            f"verdict={r['last_verdict']:<8} {r['last_edit'][:60]}"
+        )
+    stats = store.stats()
+    print(f"\n{stats['problems']} problems, {stats['edits']} edits, {stats['observed']} observations")
+    return 0
+
+
+async def cmd_sim_show(args: argparse.Namespace, settings: Settings) -> int:
+    entry = _sim_store(settings).show(args.root_cause)
+    if entry is None:
+        print(f"SIM: no entry {args.root_cause!r}")
+        return 1
+    print(f"# {entry['root_cause']}\n{entry.get('description','')}\n")
+    if entry.get("symptom"):
+        print(f"symptom: {entry['symptom']}\n")
+    for a in entry["attempts"]:
+        if a["kind"] == "edit":
+            print(f"- {a['at']} EDIT [{a['component']}] {a['change']}")
+            print(f"    why:    {a['rationale']}")
+            if a.get("prediction"):
+                print(f"    expect: {a['prediction']}")
+            print(f"    verdict:{a['verdict']}  prov: {json.dumps(a.get('provenance') or {})}")
+        else:
+            prov = a.get("provenance") or {}
+            print(
+                f"- {a['at']} OBSERVED {a.get('outcome')} task={a.get('task_id')} "
+                f"models={prov.get('models')} :: {a.get('error','')[:100]}"
+            )
+    return 0
+
+
+async def cmd_sim_digest(args: argparse.Namespace, settings: Settings) -> int:
+    print(_sim_store(settings).digest(args.limit))
+    return 0
+
+
+async def cmd_sim_sync(args: argparse.Namespace, settings: Settings) -> int:
+    """Fold the observation ledger into SIM (idempotent per task id)."""
+    store = _sim_store(settings)
+    observations = await _sim_observations(settings)
+    added = store.sync(observations)
+    store.save()
+    total = sum(added.values())
+    print(f"scanned {len(observations)} observations, added {total} records")
+    for root, n in sorted(added.items(), key=lambda kv: -kv[1]):
+        if n:
+            print(f"  {root}: +{n}")
+    return 0
+
+
+async def cmd_sim_record(args: argparse.Namespace, settings: Settings) -> int:
+    """Record a harness edit with rationale + prediction (the paper's a_ij / o_ij)."""
+    store = _sim_store(settings)
+    provenance = {"model": args.model or "", "benchmark": args.benchmark or "", "round": args.round}
+    attempt = store.record_edit(
+        args.root_cause,
+        component=args.component,
+        change=args.change,
+        rationale=args.rationale,
+        prediction=args.prediction or "",
+        verdict=args.verdict,
+        provenance={k: v for k, v in provenance.items() if v not in ("", None)},
+        symptom=args.symptom or "",
+    )
+    store.save()
+    print(f"recorded {args.root_cause} <- {args.component}: {args.change[:70]} ({attempt['verdict']})")
+    return 0
 
 
 async def cmd_synergy(_: argparse.Namespace, settings: Settings) -> int:
@@ -791,12 +896,74 @@ async def _backlog_store(client) -> BacklogStore:
     return BacklogStore(client.jetstream())
 
 
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_SECTION_RE = re.compile(r"(\d+(?:\.\d+)+[a-z]?)\b")
+
+
+def _roadmap_context(prompt: str, max_chars: int = 12000) -> str:
+    """Resolve section references (§14.15.11) in a backlog prompt to roadmap text.
+
+    The planner used to treat the short evidence excerpt as the whole roadmap and
+    answered "section does not exist" for sections that do exist ~3400 lines in.
+    Passing the referenced section verbatim removes that failure class.
+    """
+    from .board import ROADMAP
+
+    try:
+        text = ROADMAP.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    lines = text.splitlines()
+    heads: list[tuple[int, int, list[str]]] = []
+    for no, line in enumerate(lines):
+        m = _HEADING_RE.match(line)
+        if m:
+            heads.append((no, len(m.group(1)), _SECTION_RE.findall(m.group(2))))
+    if not heads:
+        return ""
+    known = {ref for _, _, refs in heads for ref in refs}
+    wanted = [ref for ref in dict.fromkeys(_SECTION_RE.findall(prompt)) if ref in known]
+    chunks: list[str] = []
+    used = 0
+    for ref in wanted:
+        for idx, (no, level, refs) in enumerate(heads):
+            if ref not in refs:
+                continue
+            end = len(lines)
+            for later_no, later_level, _ in heads[idx + 1 :]:
+                if later_level <= level:
+                    end = later_no
+                    break
+            body = "\n".join(lines[no:end]).strip()
+            if len(body) > max_chars:
+                body = body[:max_chars] + "\n… (gekürzt, Rest per read_file)"
+            chunk = f"docs/roadmap.md §{ref} (Zeilen {no + 1}-{end}):\n{body}"
+            if used + len(chunk) > max_chars:
+                break
+            chunks.append(chunk)
+            used += len(chunk)
+            break
+    if not chunks:
+        return ""
+    return (
+        "AUSZUG AUS DER ROADMAP (per Abschnittsnummer aufgeloest). Das ist die "
+        "Referenz fuer diese Aufgabe - der Evidence-Text im Task ist nur ein "
+        "Auszug, nicht die ganze Datei. Nicht die komplette roadmap.md lesen.\n\n"
+        + "\n\n".join(chunks)
+    )
+
+
 async def _backlog_submit(
-    client, settings: Settings, prompt: str, prefer_node: str = "", harness: str = ""
+    client,
+    settings: Settings,
+    prompt: str,
+    prefer_node: str = "",
+    harness: str = "",
+    context: str = "",
 ) -> str:
     """Submit one backlog task to the mesh, return the mesh task id."""
     submission = TaskSubmission(
-        task=prompt, context="", fanout=1, claimable=True,
+        task=prompt, context=context, fanout=1, claimable=True,
         prefer_node=prefer_node, harness=harness,
     )
     response = await client.request(
@@ -810,13 +977,24 @@ async def _backlog_submit(
     return str(data["task_id"])
 
 
-async def _backlog_watch(client, task_id: str) -> str:
+async def _backlog_watch(client, task_id: str, settings: Settings | None = None) -> str:
     """Follow a mesh task to a terminal event; return the final event name.
 
     JetStream ordered consumer (deliver_all): fast tasks can hit a terminal
     event before the core-NATS subscription would be live, so the watcher
     must receive the retained history too.
+
+    The event stream alone is not enough: a task that fails while the watcher
+    is (re)connecting leaves the driver blocked for the whole 30 min window.
+    Every idle poll therefore also reads the task snapshot and returns as soon
+    as the stored state is terminal.
     """
+    kv = None
+    if settings is not None:
+        try:
+            kv = await client.jetstream().key_value(settings.kv_bucket)
+        except Exception:  # noqa: BLE001 - watching must not die on a KV hiccup
+            kv = None
     subject = SUBJECT_EVENTS.format(task_id=task_id)
     subscription = await client.jetstream().subscribe(subject, ordered_consumer=True)
     try:
@@ -824,6 +1002,14 @@ async def _backlog_watch(client, task_id: str) -> str:
             try:
                 message = await subscription.next_msg(timeout=5.0)
             except Exception:
+                if kv is not None:
+                    try:
+                        entry = await kv.get(f"task.{task_id}")
+                        state = str(json.loads(entry.value).get("state", "")).upper()
+                        if state in {"DONE", "FAILED", "CANCELED", "CANCELLED"}:
+                            return f"task.{state.lower()}"
+                    except Exception:  # noqa: BLE001 - missing key / decode
+                        pass
                 continue
             try:
                 envelope = json.loads(message.data)
@@ -917,6 +1103,7 @@ async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
             claimed.prompt,
             prefer_node=claimed.prefer_node,
             harness=claimed.harness,
+            context=_roadmap_context(claimed.prompt),
         )
         await store.mark(claimed.id, "claimed", mesh_task_id=mesh_task_id)
         # A watched task that never reaches a terminal state used to wedge the
@@ -925,7 +1112,7 @@ async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
         # a failed attempt so the retry budget can move the work along.
         try:
             event = await asyncio.wait_for(
-                _backlog_watch(client, mesh_task_id), timeout=BACKLOG_WATCH_TIMEOUT_S
+                _backlog_watch(client, mesh_task_id, settings), timeout=BACKLOG_WATCH_TIMEOUT_S
             )
         except TimeoutError:
             event = "watch.timeout"
@@ -1321,6 +1508,44 @@ def build_parser() -> argparse.ArgumentParser:
     )
     synergy.add_argument("--limit", type=int, default=10)
     synergy.set_defaults(func=cmd_synergy)
+
+    sim = subparsers.add_parser(
+        "sim", help="self-improvement memory (arXiv 2611.18856)"
+    )
+    sim_sub = sim.add_subparsers(dest="sim_cmd", required=True)
+
+    sim_list = sim_sub.add_parser("list", help="problems, edits, observed failures")
+    sim_list.set_defaults(func=cmd_sim_list)
+
+    sim_show = sim_sub.add_parser("show", help="full history of one root cause")
+    sim_show.add_argument("root_cause")
+    sim_show.set_defaults(func=cmd_sim_show)
+
+    sim_digest = sim_sub.add_parser("digest", help="compact block for prompts")
+    sim_digest.add_argument("--limit", type=int, default=12)
+    sim_digest.set_defaults(func=cmd_sim_digest)
+
+    sim_sync = sim_sub.add_parser("sync", help="fold the observation ledger into SIM")
+    sim_sync.set_defaults(func=cmd_sim_sync)
+
+    sim_record = sim_sub.add_parser("record", help="record a harness edit + rationale")
+    sim_record.add_argument("root_cause")
+    sim_record.add_argument(
+        "--component", required=True, help="prompt|limit|gate|model|context|code"
+    )
+    sim_record.add_argument("--change", required=True)
+    sim_record.add_argument("--rationale", required=True)
+    sim_record.add_argument("--prediction", default="")
+    sim_record.add_argument(
+        "--verdict",
+        choices=["retain", "revise", "replace", "remove", "unknown"],
+        default="unknown",
+    )
+    sim_record.add_argument("--model", default="")
+    sim_record.add_argument("--benchmark", default="")
+    sim_record.add_argument("--round", type=int, default=None)
+    sim_record.add_argument("--symptom", default="")
+    sim_record.set_defaults(func=cmd_sim_record)
 
     similar = subparsers.add_parser(
         "similar",
