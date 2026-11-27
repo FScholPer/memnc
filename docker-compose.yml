@@ -23,6 +23,11 @@ x-mesh-env: &mesh-env
   MAX_REVISIONS: ${MAX_REVISIONS:-3}
   MAX_ATTEMPTS: ${MAX_ATTEMPTS:-3}
   MAX_TOOL_STEPS: ${MAX_TOOL_STEPS:-12}
+  # 14.13 synergy gate: a worker that fails often stops claiming its role.
+  # After an outage every node is below threshold, so the queue deadlocks.
+  CLAIM_SYNERGY_GATE: ${CLAIM_SYNERGY_GATE:-true}
+  CLAIM_SYNERGY_MIN_SAMPLES: ${CLAIM_SYNERGY_MIN_SAMPLES:-3}
+  CLAIM_SYNERGY_MIN_RATIO: ${CLAIM_SYNERGY_MIN_RATIO:-0.3}
   PLANNER_TIMEOUT_S: ${PLANNER_TIMEOUT_S:-180}
   CODER_TIMEOUT_S: ${CODER_TIMEOUT_S:-600}
   CRITIC_TIMEOUT_S: ${CRITIC_TIMEOUT_S:-180}
@@ -194,7 +199,7 @@ services:
       INFERENCE_BASE_URL: ${PLANNER_INFERENCE_BASE_URL:-http://host.docker.internal:8092}
       MODEL_PLANNER: ${MODEL_PLANNER:-bonsai25-27b}
     volumes:
-      - ./workspace:/workspace
+      - /home/frank/memnc-work/node-a:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
@@ -218,7 +223,7 @@ services:
       MODEL_CODER: ${MODEL_CODER:-qwen2.5-coder:7b}
       HARNESS_CODER: ${HARNESS_CODER:-inproc}
     volumes:
-      - ./workspace:/workspace
+      - /home/frank/memnc-work/node-a:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
@@ -230,6 +235,83 @@ services:
     mem_limit: 4g
     cpus: 4.0
     pids_limit: 512
+
+  # --- node-b lane: second GPU on this host (card1, ollama_gpu1 :11435) -----
+  worker-planner-b:
+    <<: *mesh-service
+    command: ["python", "-m", "memnc.worker"]
+    environment:
+      <<: *mesh-env
+      ROLE: planner
+      NODE_NAME: node-b-planner
+      NATS_NKEYS_SEED: /secrets/node-b-planner.nk
+      INFERENCE_PROVIDER: openai
+      INFERENCE_BASE_URL: http://host.docker.internal:11435
+      PLANNER_INFERENCE_BASE_URL: http://host.docker.internal:11435
+      MODEL_PLANNER: qwen36-a3b-32k
+    volumes:
+      - /home/frank/memnc-work/node-b:/workspace
+      - ./data:/app/data
+      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
+      - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
+      - ./secrets/node-b-planner.nk:/secrets/node-b-planner.nk:ro
+    depends_on:
+      nats:
+        condition: service_healthy
+    mem_limit: 1g
+    cpus: 2.0
+    pids_limit: 256
+
+  worker-coder-b:
+    <<: *mesh-service
+    command: ["python", "-m", "memnc.worker"]
+    environment:
+      <<: *mesh-env
+      ROLE: coder
+      NODE_NAME: node-b-coder
+      NATS_NKEYS_SEED: /secrets/node-b-coder.nk
+      INFERENCE_BASE_URL: http://host.docker.internal:11435
+      MODEL_CODER: qwen36-a3b-32k
+      HARNESS_CODER: inproc
+    volumes:
+      - /home/frank/memnc-work/node-b:/workspace
+      - ./data:/app/data
+      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
+      - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
+      - ./secrets/node-b-coder.nk:/secrets/node-b-coder.nk:ro
+    depends_on:
+      nats:
+        condition: service_healthy
+    mem_limit: 4g
+    cpus: 4.0
+    pids_limit: 512
+
+  worker-critic-b:
+    <<: *mesh-service
+    command: ["python", "-m", "memnc.worker"]
+    environment:
+      <<: *mesh-env
+      ROLE: critic
+      NODE_NAME: node-b-critic
+      NATS_NKEYS_SEED: /secrets/node-b-critic.nk
+      INFERENCE_BASE_URL: http://host.docker.internal:11435
+      CRITIC_INFERENCE_BASE_URL: http://host.docker.internal:11435
+      MODEL_CRITIC: qwen36-a3b-32k
+    volumes:
+      - /home/frank/memnc-work/node-b:/workspace
+      - ./data:/app/data
+      - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
+      - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
+      - ${HOME:-/root}/ai_models:/workspace/ai_models:ro
+      - ./secrets/node-b-critic.nk:/secrets/node-b-critic.nk:ro
+    depends_on:
+      nats:
+        condition: service_healthy
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 256
 
   # Second coding lane: one model per GPU card. Both coders share the role
   # subject/durable (mesh.agent.coder.cmd), so tasks load-balance across the
@@ -274,7 +356,7 @@ services:
       INFERENCE_BASE_URL: ${CRITIC_INFERENCE_BASE_URL:-http://host.docker.internal:8098}
       MODEL_CRITIC: ${CRITIC_MODEL:-gemma4-31b}
     volumes:
-      - ./workspace:/workspace
+      - /home/frank/memnc-work/node-a:/workspace
       - ./data:/app/data
       - ${HOME:-/root}/.config/opencode:/opt/opencode-config:ro
       - ${HOME:-/root}/.ssh:/tmp/.ssh:ro
