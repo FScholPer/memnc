@@ -405,6 +405,53 @@ async def cmd_sim_digest(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+async def cmd_sim_evidence(args: argparse.Namespace, settings: Settings) -> int:
+    """Evidence from the ledger: failures of a root cause before vs after an edit."""
+    store = _sim_store(settings)
+    if args.root_cause:
+        ev = store.evidence(args.root_cause, model=args.model)
+        if not ev["observed_total"] and not ev["edits"]:
+            print(f"SIM: no entry {args.root_cause!r}")
+            return 1
+        print(f"# {ev['root_cause']}  failures={ev['observed_total']}")
+        for row in ev["edits"]:
+            print(
+                f"- {row['at']} [{row['component']}] {row['change'][:90]}\n"
+                f"    runs since edit={row['runs_after']} "
+                f"(before={row['runs_before']}), failures since edit={row['failures_after']} "
+                f"(before={row['failures_before']})\n"
+                f"    recorded={row['recorded_verdict']} suggested={row['suggested_verdict']}\n"
+                f"    prediction: {row['prediction'][:110]}\n"
+                f"    before tasks: {', '.join(filter(None, row['before_tasks'])) or '-'}\n"
+                f"    after  tasks: {', '.join(filter(None, row['after_tasks'])) or '-'}"
+            )
+        return 0
+
+    rows = store.evidence_table(model=args.model)
+    if not rows:
+        print("SIM: no evidence yet")
+        return 0
+    print(
+        f"{'root cause':<34} {'fails':>5} {'edits':>5} {'runs>':>5} {'fails>':>6}  suggested / recorded"
+    )
+    for r in rows:
+        runs_after = "-" if r["runs_after"] is None else str(r["runs_after"])
+        fails_after = "-" if r["failures_after"] is None else str(r["failures_after"])
+        print(
+            f"{r['root_cause']:<34} {r['failures']:>5} {r['edits']:>5} "
+            f"{runs_after:>5} {fails_after:>6}  {r['suggested']:<9} / {r['recorded']}"
+        )
+    pending = [r for r in rows if r["recorded"] != r["suggested"] and r["suggested"] != "-"]
+    if pending:
+        print(f"\n{len(pending)} edit(s) where the ledger disagrees with the recorded verdict:")
+        for r in pending:
+            print(
+                f"  {r['root_cause']}: recorded={r['recorded']} suggested={r['suggested']} "
+                f"({r['runs_after']} runs / {r['failures_after']} failures since the edit)"
+            )
+    return 0
+
+
 async def cmd_sim_sync(args: argparse.Namespace, settings: Settings) -> int:
     """Fold the observation ledger into SIM (idempotent per task id)."""
     store = _sim_store(settings)
@@ -1524,6 +1571,13 @@ def build_parser() -> argparse.ArgumentParser:
     sim_digest = sim_sub.add_parser("digest", help="compact block for prompts")
     sim_digest.add_argument("--limit", type=int, default=12)
     sim_digest.set_defaults(func=cmd_sim_digest)
+
+    sim_evidence = sim_sub.add_parser(
+        "evidence", help="failures before vs after each edit (from the ledger)"
+    )
+    sim_evidence.add_argument("root_cause", nargs="?", default="")
+    sim_evidence.add_argument("--model", default="")
+    sim_evidence.set_defaults(func=cmd_sim_evidence)
 
     sim_sync = sim_sub.add_parser("sync", help="fold the observation ledger into SIM")
     sim_sync.set_defaults(func=cmd_sim_sync)

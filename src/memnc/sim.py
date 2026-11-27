@@ -25,10 +25,11 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from memnc.observations import TaskObservation
 
@@ -110,6 +111,7 @@ class SimStore:
 
     path: Path
     entries: dict[str, dict[str, Any]] = field(default_factory=dict)
+    runs: list[dict[str, Any]] = field(default_factory=list)
 
     # -- persistence ---------------------------------------------------------
     @classmethod
@@ -122,6 +124,7 @@ class SimStore:
             except (OSError, ValueError):
                 data = {}
             store.entries = dict(data.get("entries") or {})
+            store.runs = list(data.get("runs") or [])
         return store
 
     def save(self) -> None:
@@ -130,6 +133,7 @@ class SimStore:
             "schema_version": 1,
             "root_causes": ROOT_CAUSES,
             "entries": self.entries,
+            "runs": self.runs,
         }
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), prefix=".sim-")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -181,7 +185,13 @@ class SimStore:
         return attempt
 
     def observe(self, obs: TaskObservation) -> str | None:
-        """Record one finished task under its root cause (idempotent by task id)."""
+        """Record one finished task: its run (exposure) and, if it failed, the cause."""
+        models = obs.model_names()
+        at = obs.observed_at or _now()
+        if not any(r.get("task_id") == obs.task_id for r in self.runs):
+            self.runs.append(
+                {"task_id": obs.task_id, "at": at, "outcome": obs.outcome, "models": models}
+            )
         root = classify(obs.error, outcome=obs.outcome)
         if root is None:
             return None
@@ -191,7 +201,7 @@ class SimStore:
         entry["attempts"].append(
             {
                 "kind": "observed",
-                "at": obs.observed_at or _now(),
+                "at": at,
                 "task_id": obs.task_id,
                 "outcome": obs.outcome,
                 "error": (obs.error or "")[:400],
@@ -199,7 +209,7 @@ class SimStore:
                 "critic_verdict": obs.critic_verdict,
                 "provenance": {
                     "route": obs.route,
-                    "models": obs.model_names(),
+                    "models": models,
                     "origin_node": obs.origin_node,
                     "task": obs.task[:160],
                 },
@@ -208,14 +218,15 @@ class SimStore:
         return root
 
     def sync(self, observations: Iterable[TaskObservation]) -> dict[str, int]:
-        """Fold a batch of observations in; returns per-root counts of new records."""
+        """Fold a batch of observations in; returns per-root counts of new failures."""
         added: dict[str, int] = {}
         for obs in observations:
             before = sum(len(e["attempts"]) for e in self.entries.values())
             root = self.observe(obs)
             if root:
                 after = sum(len(e["attempts"]) for e in self.entries.values())
-                added[root] = added.get(root, 0) + (after - before)
+                if after > before:
+                    added[root] = added.get(root, 0) + (after - before)
         return added
 
     # -- reads ---------------------------------------------------------------
@@ -265,6 +276,83 @@ class SimStore:
                 1 for e in self.entries.values() for a in e["attempts"] if a["kind"] == "observed"
             ),
         }
+
+    # -- evidence ------------------------------------------------------------
+    def evidence(self, root_cause: str, *, model: str = "") -> dict[str, Any]:
+        """Before/after counts for every edit of one root cause.
+
+        This is the "observed outcome" of the paper, computed from the ledger
+        instead of written by hand: for each edit, how many failures of this
+        root cause were observed before it, and how many after it. Task ids are
+        kept so any claim can be checked against `meshctl state <id>`.
+        """
+        entry = self.entries.get(root_cause) or {}
+        attempts = entry.get("attempts") or []
+        observed = [
+            a
+            for a in attempts
+            if a["kind"] == "observed"
+            and (not model or model in ((a.get("provenance") or {}).get("models") or []))
+        ]
+        edits = [a for a in attempts if a["kind"] == "edit"]
+        runs = [r for r in self.runs if not model or model in (r.get("models") or [])]
+        rows = []
+        for edit in edits:
+            failures_before = [o for o in observed if o["at"] < edit["at"]]
+            failures_after = [o for o in observed if o["at"] >= edit["at"]]
+            runs_before = [r for r in runs if r["at"] < edit["at"]]
+            runs_after = [r for r in runs if r["at"] >= edit["at"]]
+            if not runs_after:
+                suggested = "unknown"  # nothing ran since the edit: no evidence yet
+            elif not failures_after:
+                suggested = "retain" if len(runs_after) >= 5 else "unknown"
+            else:
+                rate_before = len(failures_before) / max(len(runs_before), 1)
+                rate_after = len(failures_after) / len(runs_after)
+                suggested = "retain" if rate_after < rate_before / 2 else "revise"
+            rows.append(
+                {
+                    "at": edit["at"],
+                    "component": edit["component"],
+                    "change": edit["change"],
+                    "recorded_verdict": edit.get("verdict", "unknown"),
+                    "failures_before": len(failures_before),
+                    "failures_after": len(failures_after),
+                    "runs_before": len(runs_before),
+                    "runs_after": len(runs_after),
+                    "before_tasks": [o.get("task_id") for o in failures_before[-3:]],
+                    "after_tasks": [o.get("task_id") for o in failures_after[:3]],
+                    "suggested_verdict": suggested,
+                    "prediction": edit.get("prediction", ""),
+                }
+            )
+        return {
+            "root_cause": root_cause,
+            "observed_total": len(observed),
+            "edits": rows,
+        }
+
+    def evidence_table(self, *, model: str = "") -> list[dict[str, Any]]:
+        rows = []
+        for root in self.problems():
+            ev = self.evidence(root["root_cause"], model=model)
+            if not ev["edits"] and not ev["observed_total"]:
+                continue
+            last = ev["edits"][-1] if ev["edits"] else None
+            rows.append(
+                {
+                    "root_cause": root["root_cause"],
+                    "failures": ev["observed_total"],
+                    "edits": len(ev["edits"]),
+                    "last_at": last["at"] if last else "",
+                    "failures_after": last["failures_after"] if last else None,
+                    "runs_after": last["runs_after"] if last else None,
+                    "suggested": last["suggested_verdict"] if last else "-",
+                    "recorded": last["recorded_verdict"] if last else "-",
+                    "after_tasks": last["after_tasks"] if last else [],
+                }
+            )
+        return rows
 
 
 def default_path(experience_store_path: str | Path) -> Path:
