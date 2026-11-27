@@ -556,6 +556,74 @@ async def cmd_restore(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+async def cmd_update(args: argparse.Namespace, settings: Settings) -> int:
+    """Re-poll the newest memnc source on the nodes over NATS (self-update)."""
+    from memnc.version import code_version
+
+    bus = Bus(settings)
+    await bus.connect()
+    try:
+        local = code_version()
+        if args.check:
+            nodes = await bus.list_nodes()
+            print(f"source version: {local}")
+            stale = []
+            for node in sorted(nodes, key=lambda n: n.node_id):
+                mark = "ok" if node.version == local else "STALE"
+                if mark == "STALE":
+                    stale.append(node.node_id)
+                print(f"{node.node_id:<20} {node.version:<26} {mark}")
+            print(f"\n{len(stale)} stale: {', '.join(stale) or '-'}")
+            return 0
+
+        nodes = await bus.list_nodes()
+        targets = (
+            [t.strip() for t in args.nodes.split(",") if t.strip()]
+            if args.nodes
+            else [n.node_id for n in nodes]
+        )
+        payload = {
+            "ref": args.ref,
+            "force": args.force,
+            "dry_run": args.dry_run,
+            "requested_by": "meshctl",
+        }
+        statuses: dict[str, str] = {}
+
+        async def on_status(msg) -> None:
+            try:
+                data = json.loads(msg.data)
+            except ValueError:
+                return
+            node, state = data.get("node", "?"), data.get("state", "?")
+            statuses[node] = state
+            print(f"  {node:<20} {state:<12} {data.get('detail', '')}")
+
+        subscription = None
+        if args.wait:
+            subscription = await bus.nc.subscribe("mesh.control.update", cb=on_status)
+
+        for target in targets:
+            await bus.nc.publish(
+                f"mesh.node.{target}.update", json.dumps(payload).encode()
+            )
+            print(f"update requested: {target} (ref={args.ref}{', dry-run' if args.dry_run else ''})")
+        if not subscription:
+            return 0
+
+        deadline = asyncio.get_event_loop().time() + args.wait
+        while asyncio.get_event_loop().time() < deadline:
+            if targets and all(statuses.get(t) in {"done", "error", "busy"} for t in targets):
+                break
+            await asyncio.sleep(1)
+        await subscription.unsubscribe()
+        final = {t: statuses.get(t, "timeout") for t in targets}
+        print(f"\nresult: {final}")
+        return 0 if all(v == "done" for v in final.values()) else 1
+    finally:
+        await bus.close()
+
+
 async def cmd_roster(_: argparse.Namespace, settings: Settings) -> int:
     """T6: list live node roster entries (capabilities + presence)."""
     bus = Bus(settings)
@@ -1528,6 +1596,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     roster = subparsers.add_parser("roster", help="T6: list live node capabilities")
     roster.set_defaults(func=cmd_roster)
+
+    update = subparsers.add_parser(
+        "update", help="re-poll the newest memnc on the nodes over NATS"
+    )
+    update.add_argument("--check", action="store_true", help="compare roster versions with the host")
+    update.add_argument("--nodes", default="", help="comma separated node ids (default: all)")
+    update.add_argument("--ref", default="main")
+    update.add_argument("--force", action="store_true", help="update even with active tasks")
+    update.add_argument("--dry-run", action="store_true")
+    update.add_argument("--wait", type=int, default=0, help="seconds to follow status events")
+    update.set_defaults(func=cmd_update)
 
     exp = subparsers.add_parser(
         "exp", help="15.3 item 5: read the automated experience store"
