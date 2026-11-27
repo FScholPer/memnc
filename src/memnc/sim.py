@@ -332,6 +332,51 @@ class SimStore:
             "edits": rows,
         }
 
+    def success_rate(self, *, model: str = "") -> dict[str, Any]:
+        """Measured success rate over all recorded runs (the automatic signal)."""
+        runs = [r for r in self.runs if not model or model in (r.get("models") or [])]
+        done = sum(1 for r in runs if r.get("outcome") == "done")
+        failed = sum(1 for r in runs if r.get("outcome") != "done")
+        return {
+            "runs": len(runs),
+            "done": done,
+            "failed": failed,
+            "rate": (done / len(runs)) if runs else None,
+        }
+
+    def apply_verdicts(self, *, dry_run: bool = False) -> list[dict[str, Any]]:
+        """Write the ledger-derived verdict into the last edit of each problem.
+
+        The success rate is measured, so the verdict does not have to be typed by
+        hand: `unknown` while there is no exposure, `retain` when the cause stops
+        appearing, `revise` when it merely becomes rarer. Returns the changes.
+        """
+        changes: list[dict[str, Any]] = []
+        for root, entry in self.entries.items():
+            rows = self.evidence(root)["edits"]
+            if not rows:
+                continue
+            last = rows[-1]
+            suggested = last["suggested_verdict"]
+            if suggested in ("unknown", "-") or suggested == last["recorded_verdict"]:
+                continue
+            changes.append(
+                {
+                    "root_cause": root,
+                    "from": last["recorded_verdict"],
+                    "to": suggested,
+                    "runs_after": last["runs_after"],
+                    "failures_after": last["failures_after"],
+                }
+            )
+            if dry_run:
+                continue
+            edits = [a for a in entry["attempts"] if a["kind"] == "edit"]
+            edits[-1]["verdict"] = suggested
+            edits[-1]["verdict_source"] = "ledger"
+            edits[-1]["verdict_at"] = _now()
+        return changes
+
     def evidence_table(self, *, model: str = "") -> list[dict[str, Any]]:
         rows = []
         for root in self.problems():

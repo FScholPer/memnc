@@ -441,7 +441,14 @@ async def cmd_sim_evidence(args: argparse.Namespace, settings: Settings) -> int:
             f"{r['root_cause']:<34} {r['failures']:>5} {r['edits']:>5} "
             f"{runs_after:>5} {fails_after:>6}  {r['suggested']:<9} / {r['recorded']}"
         )
-    pending = [r for r in rows if r["recorded"] != r["suggested"] and r["suggested"] != "-"]
+    rate = store.success_rate(model=args.model)
+    if rate["rate"] is not None:
+        print(f"\nsuccess rate: {rate['done']}/{rate['runs']} = {rate['rate'] * 100:.0f}%")
+    pending = [
+        r
+        for r in rows
+        if r["recorded"] != r["suggested"] and r["suggested"] not in ("-", "unknown")
+    ]
     if pending:
         print(f"\n{len(pending)} edit(s) where the ledger disagrees with the recorded verdict:")
         for r in pending:
@@ -449,6 +456,24 @@ async def cmd_sim_evidence(args: argparse.Namespace, settings: Settings) -> int:
                 f"  {r['root_cause']}: recorded={r['recorded']} suggested={r['suggested']} "
                 f"({r['runs_after']} runs / {r['failures_after']} failures since the edit)"
             )
+    return 0
+
+
+async def cmd_sim_verdicts(args: argparse.Namespace, settings: Settings) -> int:
+    """Apply the ledger-derived verdicts (the success rate decides, not a human)."""
+    store = _sim_store(settings)
+    changes = store.apply_verdicts(dry_run=args.dry_run)
+    if not args.dry_run:
+        store.save()
+    if not changes:
+        print("SIM: no verdict changes (no exposure since the edits, or already current)")
+        return 0
+    for c in changes:
+        print(
+            f"{c['root_cause']}: {c['from']} -> {c['to']} "
+            f"({c['runs_after']} runs, {c['failures_after']} failures since the edit)"
+        )
+    print("dry run, nothing written" if args.dry_run else f"{len(changes)} verdict(s) written")
     return 0
 
 
@@ -1581,6 +1606,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sim_sync = sim_sub.add_parser("sync", help="fold the observation ledger into SIM")
     sim_sync.set_defaults(func=cmd_sim_sync)
+
+    sim_verdicts = sim_sub.add_parser(
+        "verdicts", help="apply ledger-derived verdicts (success rate decides)"
+    )
+    sim_verdicts.add_argument("--dry-run", action="store_true")
+    sim_verdicts.set_defaults(func=cmd_sim_verdicts)
 
     sim_record = sim_sub.add_parser("record", help="record a harness edit + rationale")
     sim_record.add_argument("root_cause")
