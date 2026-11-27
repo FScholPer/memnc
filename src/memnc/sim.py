@@ -115,7 +115,7 @@ class SimStore:
 
     # -- persistence ---------------------------------------------------------
     @classmethod
-    def load(cls, path: str | Path) -> "SimStore":
+    def load(cls, path: str | Path) -> SimStore:
         p = Path(path)
         store = cls(path=p)
         if p.exists():
