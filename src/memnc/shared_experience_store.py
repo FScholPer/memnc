@@ -1,4 +1,11 @@
-"""Shared experience store with NATS-based KV mirroring for cross-node visibility."""
+"""Shared experience store with cross-node visibility via a sync mirror contract.
+
+The wrapper does NOT talk to a live NATS client. ``nc`` is a synchronous
+publish/get interface (a stub in tests, or a thin adapter in production);
+the nats.py JetStream KV integration (``js.create_key_value`` /
+``await kv.put`` / ``await kv.get``) is a documented follow-up, deliberately
+not wired here.
+"""
 
 from __future__ import annotations
 
@@ -15,11 +22,18 @@ _NATS_PREFIX = "memnc.exp:"
 
 
 class SharedExperienceStore:
-    """Wraps an ExperienceStore and mirrors its state to a NATS key-value store.
+    """Wraps an ExperienceStore and mirrors its state to a shared mirror.
 
-    All nodes that share the same NATS connection can observe the shared
-    experience via :meth:`read_shared_view`.  Deposits are pushed atomically
-    so that concurrent writers never corrupt the KV store.
+    ``nc`` is a synchronous object exposing ``publish(key, payload)`` and
+    ``get(key, timeout)`` — the exact contract used here.  Pass ``None`` for
+    a no-op stub that degrades to the local store only.  All nodes that share
+    the same mirror can observe the shared experience via
+    :meth:`read_shared_view`, which falls back to the local store when the
+    mirror is unavailable or the key is absent/corrupt.
+
+    Note: this is NOT an atomic NATS KV write. The mirror contract is
+    best-effort single-key snapshots; the nats.py JetStream KV integration is
+    a separate follow-up (see module docstring).
     """
 
     def __init__(
@@ -54,7 +68,15 @@ class SharedExperienceStore:
         # Read back the full topic snapshot after the append.
         bullets = self._store.topic(topic)
         payload = json.dumps(
-            [{"id": b.id, "text": b.text, "source": b.source} for b in bullets],
+            [
+                {
+                    "id": b.id,
+                    "topic": b.topic,
+                    "text": b.text,
+                    "source": b.source,
+                }
+                for b in bullets
+            ],
             ensure_ascii=False,
         )
         key = f"{self._prefix}{topic}"
@@ -91,6 +113,7 @@ class SharedExperienceStore:
             bullets.append(
                 Bullet(
                     id=item["id"],
+                    topic=item.get("topic", topic),
                     text=item["text"],
                     source=item.get("source", ""),
                 )

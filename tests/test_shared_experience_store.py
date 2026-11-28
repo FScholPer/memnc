@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 from memnc.experience_store import Bullet, ExperienceStore
 
@@ -297,3 +298,111 @@ def test_shared_store_load_empty_path(tmp_path):
     path = tmp_path / "nonexistent.json"
     store = _read_store(path)
     assert store.bullets == []
+
+
+# -- SharedExperienceStore (the ported module itself) ------------------------
+
+
+class _FakeNC:
+    """Synchronous stand-in for the NATS KV contract the wrapper expects.
+
+    Lives on the same object as the wrappers publish/get usage, so the
+    mirroring logic is exercised end-to-end without a live broker.
+    """
+
+    def __init__(self) -> None:
+        self._data: dict[str, bytes] = {}
+
+    def publish(self, key: str, payload: bytes) -> None:
+        self._data[key] = payload
+
+    def get(self, key: str, timeout: float = 1.0) -> None | object:
+        payload = self._data.get(key)
+        if payload is None:
+            return None
+        msg = SimpleNamespace(data=payload)
+        return msg
+
+
+from memnc.shared_experience_store import (  # noqa: E402
+    SharedExperienceStore,
+    deposit_observation_to_shared,
+    read_shared_view,
+)
+
+
+def test_shared_deposit_publishes_topic_to_kv():
+    """Depositing through the wrapper pushes a JSON snapshot to the KV store."""
+    nc = _FakeNC()
+    store = SharedExperienceStore(nc=nc)
+
+    store.deposit_observation_to_shared("arm", "detail from node-a")
+
+    payload = nc._data["memnc.exp:arm"]
+    items = json.loads(payload.decode("utf-8"))
+    assert items[0]["id"]
+    assert items[0]["topic"] == "arm"
+    assert items[0]["text"] == "detail from node-a"
+    assert items[0]["source"] == ""
+
+
+def test_shared_read_sees_kv_from_other_node():
+    """A fresh wrapper (empty local store) reads the peer's deposit via KV."""
+    nc = _FakeNC()
+    SharedExperienceStore(nc=nc).deposit_observation_to_shared("arm", "node-a detail")
+
+    reader = SharedExperienceStore(nc=nc)  # no backing store -> empty local
+    texts = [b.text for b in reader.read_shared_view("arm")]
+    assert texts == ["node-a detail"]
+
+
+def test_shared_read_falls_back_to_local_when_no_nc():
+    """Without a broker the shared view degrades to the local store."""
+    store = ExperienceStore()
+    store.append("arm", "local detail")
+    wrapper = SharedExperienceStore(nc=None, store=store)
+
+    texts = [b.text for b in wrapper.read_shared_view("arm")]
+    assert texts == ["local detail"]
+
+
+def test_shared_read_falls_back_on_missing_key():
+    """Missing KV key returns the local view instead of erroring."""
+    local = ExperienceStore()
+    local.append("arm", "local detail")
+    nc = _FakeNC()  # nothing published yet
+    wrapper = SharedExperienceStore(nc=nc, store=local)
+
+    texts = [b.text for b in wrapper.read_shared_view("arm")]
+    assert texts == ["local detail"]
+
+
+def test_shared_read_falls_back_on_corrupt_payload():
+    """Undecodable KV payload degrades to the local view."""
+    local = ExperienceStore()
+    local.append("arm", "local detail")
+    nc = _FakeNC()
+    nc._data["memnc.exp:arm"] = b"not json{{{{"
+    wrapper = SharedExperienceStore(nc=nc, store=local)
+
+    texts = [b.text for b in wrapper.read_shared_view("arm")]
+    assert texts == ["local detail"]
+
+
+def test_shared_deposit_convenience_function_publishes():
+    """The module-level helper publishes a snapshot without storing a handle."""
+    nc = _FakeNC()
+    deposit_observation_to_shared(nc, "arm", "one-shot detail")
+
+    payload = json.loads(nc._data["memnc.exp:arm"].decode("utf-8"))
+    assert payload[0]["text"] == "one-shot detail"
+
+
+def test_shared_read_convenience_function_uses_local_store():
+    """The module-level read helper honours an explicit local store."""
+    local = ExperienceStore()
+    local.append("arm", "local detail")
+    nc = _FakeNC()
+
+    texts = [b.text for b in read_shared_view(nc, "arm", local_store=local)]
+    assert texts == ["local detail"]
