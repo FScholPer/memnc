@@ -71,8 +71,9 @@ covered in [`docs/plan.md`](docs/plan.md).
 | Robustness: worker crash, timeout/requeue, orchestrator restart | 🚧 planned |
 | LAN model blob sharing between nodes | 🚧 planned |
 
-Design details and staged plan: [`docs/roadmap.md`](docs/roadmap.md) — Part I is
-the epic/task plan with its table of contents, Part II the chronological log.
+Design details and staged plan: [`docs/roadmap.md`](docs/roadmap.md) — the
+epic/task plan with its table of contents; the chronological log lives in
+[`docs/log/roadmap-log.md`](docs/log/roadmap-log.md).
 Research-informed build order (26-paper corpus → build/prototype/observe triage,
 brownfield status): [`docs/plan.md`](docs/plan.md) §19.
 
@@ -81,7 +82,7 @@ brownfield status): [`docs/plan.md`](docs/plan.md) §19.
 | Document | Contents |
 |---|---|
 | [`docs/plan.md`](docs/plan.md) | The specification: architecture, wire protocol, orchestrator, workers, deployment, security |
-| [`docs/roadmap.md`](docs/roadmap.md) | One document: Part I the plan (ten epics E1–E10, tasks with status), Part II the chronological log (§14–§19) |
+| [`docs/roadmap.md`](docs/roadmap.md) | The plan (epics E1–E11, tasks with status) | [`docs/log/roadmap-log.md`](docs/log/roadmap-log.md) | The chronological log (§14–§22) |
 
 New documentation is consolidated into these files, not added as new files.
 

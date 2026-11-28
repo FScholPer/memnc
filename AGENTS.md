@@ -99,19 +99,20 @@ mechanical ones. Detailed, task-focused versions of these rules live in
   `board_set_state` changes a state, and works only when the operator starts the server with
   `BOARD_WRITE=1`. Set a task to `WORKING` when you start it.
 - **Completion needs evidence.** Set `COMPLETED` only after the task's test passes. A task whose
-  row names a live check stays `WORKING` until that check is recorded in Part II.
+  row names a live check stays `WORKING` until that check is recorded in the log
+  (`docs/log/roadmap-log.md`).
 - **Never edit inside the board markers.** The block between `<!-- board:start -->` and
-  `<!-- board:end -->` is generated. Edit the Part I row, then run `python scripts/board.py`.
-- **New work** gets a Part I row: the next free ID, a title, a state glyph, and a priority tag
+  `<!-- board:end -->` is generated. Edit the plan row, then run `python scripts/board.py`.
+- **New work** gets a plan row: the next free ID, a title, a state glyph, and a priority tag
   (`**P0**`, `**P1**` or `**P2**`). Every open row needs a priority. `tests/test_board.py` checks it.
-- **Findings and decisions** go into Part II as dated entries. Plan changes go into `docs/plan.md`
-  without dates or status.
-- **Keep rows short.** One line per task. Put detail in Part II and link to it.
+- **Findings and decisions** go into `docs/log/roadmap-log.md` as dated entries. Plan changes go into
+  `docs/plan.md` without dates or status.
+- **Keep rows short.** One line per task. Put detail in the log and link to it.
 
 ## Docs
 
 - `docs/plan.md` is the current specification; `docs/roadmap.md` is the roadmap —
-  one document: Part I is the plan (epics → tasks, table of contents at the top),
-  Part II is the dated chronological log (evidence, measurements, design notes).
+  the plan (epics → tasks, table of contents at the top). The dated chronological
+  log (evidence, measurements, design notes) lives in `docs/log/roadmap-log.md`.
   Do not append dated status notes to the plan or the spec — edit the relevant
-  section in place; new findings go into Part II.
+  section in place; new findings go into the log at `docs/log/roadmap-log.md`.

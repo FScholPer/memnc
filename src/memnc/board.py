@@ -1,9 +1,9 @@
-"""Roadmap board: parse the Part I rows, render the short board, change a task's state.
+"""Roadmap board: parse the plan rows, render the short board, change a task's state.
 
-The Part I rows of docs/roadmap.md are the source of truth. The board block at the
-top of the roadmap is generated from them. States follow the A2A task lifecycle
-(v1.0, TASK_STATE_*) where one exists. DEFERRED has no A2A equivalent: the task is
-kept but not scheduled.
+The epic rows (## E1–E11) of docs/roadmap.md are the source of truth. The board
+block at the top of the roadmap is generated from them. States follow the A2A task
+lifecycle (v1.0, TASK_STATE_*) where one exists. DEFERRED has no A2A equivalent:
+the task is kept but not scheduled.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 ROADMAP = Path(__file__).resolve().parents[2] / "docs" / "roadmap.md"
 START = "<!-- board:start -->"
 END = "<!-- board:end -->"
+PLAN = re.compile(r"^## E\d")  # the plan section (## E1..) starts here; the log lives elsewhere
 
 GLYPH_TO_STATE = {"☐": "SUBMITTED", "🟡": "WORKING", "✅": "COMPLETED", "🗑": "CANCELED", "⏸": "DEFERRED"}
 STATE_TO_GLYPH = {state: glyph for glyph, state in GLYPH_TO_STATE.items()}
@@ -24,8 +25,18 @@ PRIORITY = re.compile(r"\*\*(P[0-2])\*\*")
 OPEN = {"SUBMITTED", "WORKING"}
 
 
+def _plan_split(text: str) -> tuple[str, str]:
+    """Split into (before-first-##E, first-##E..eof). Plan marker is matched by regex."""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if PLAN.match(line):
+            return "\n".join(lines[:i]), "\n".join(lines[i:])
+    raise ValueError("no '## E<n>' plan section found in roadmap")  # pragma: no cover
+
+
 def _part_one(text: str) -> str:
-    return text.split("## Part I", 1)[1].split("## Part II", 1)[0]
+    """The plan section (## E1 .. end of file)."""
+    return _plan_split(text)[1]
 
 
 def tasks(text: str) -> list[tuple[str, str, str, str]]:
@@ -63,9 +74,8 @@ def set_state(text: str, task_id: str, state: str) -> str:
     if state not in STATE_TO_GLYPH:
         raise ValueError(f"unknown state {state!r}; use one of {', '.join(STATES)}")
     get_task(text, task_id)  # raises KeyError for an unknown id
-    head, rest = text.split("## Part I", 1)
-    part_one, tail = rest.split("## Part II", 1)
-    lines = part_one.split("\n")
+    head, plan = _plan_split(text)
+    lines = plan.split("\n")
     changed = False
     for index, line in enumerate(lines):
         match = ROW.match(line)
@@ -76,7 +86,7 @@ def set_state(text: str, task_id: str, state: str) -> str:
             break
     if not changed:  # pragma: no cover - get_task already found the row
         raise KeyError(task_id)
-    return head + "## Part I" + "\n".join(lines) + "## Part II" + tail
+    return head + "\n".join(lines)
 
 
 def render(text: str) -> str:

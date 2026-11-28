@@ -1,9 +1,9 @@
 # MEMNC — Distributed Multi-Agent Mesh over NATS
 
 **Document map.** This file is the specification: what the system is and how it is built.
-It carries no status. `docs/roadmap.md` carries status: Part I is the task table (E and T
-identifiers), Part II is the dated log. Milestone identifiers (M7 and up) are logged in
-roadmap Part II and are referenced here by name only.
+It carries no status. `docs/roadmap.md` carries status: the task table (E and T identifiers).
+The dated log lives in `docs/log/roadmap-log.md`. Milestone identifiers (M7 and up) are
+logged there and are referenced here by name only.
 
 
 
@@ -592,7 +592,8 @@ context. It never changes who is authorized.
 authorization (grants and the trust credited on verified claims are the only trust inputs),
 and it must not change whether a deterministic gate passes.
 
-Status and evidence: roadmap E3 (T3.9), E6 (T6.1), E7 (T7.3), and Part II.
+Status and evidence: roadmap E3 (T3.9), E6 (T6.1), E7 (T7.3), and the log
+(`docs/log/roadmap-log.md`).
 
 ## 19. Research-informed orchestration priorities (26-paper corpus)
 
