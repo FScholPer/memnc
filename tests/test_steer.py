@@ -66,6 +66,16 @@ class _Request:
         self.status = status
 
 
+def test_fanout_parent_waiting_for_subtasks_is_not_stuck():
+    parent = _snap("dddddddddddddddddddd", TaskState.CODING, 90)
+    parent.self_assign = True
+    parent.last_action = {"role": "fanout-wait"}
+    brief = summarize([parent], [], driver="active")
+    assert brief.stuck == []
+    assert brief.fanout_wait == 1
+    assert "fanout_wait=1" in render(brief)
+
+
 def test_pending_approvals_are_surfaced_and_need_attention():
     brief = summarize(
         [],
