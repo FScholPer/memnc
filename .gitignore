@@ -16,5 +16,6 @@ data/
 discussions/
 
 scripts/leakscan_rules.local.py
+scripts/laya-calib/
 .hermes/
 data/*.lock
