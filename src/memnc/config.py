@@ -134,6 +134,10 @@ class Settings(BaseSettings):
     shell_timeout_s: int = 120
     max_output_bytes: int = 65_536
     max_tool_steps: int = 12
+    # The planner is a decomposition step, not an investigation: every extra tool
+    # loop costs a 30 s model turn. The prompt asked for "at most 3 tool calls"
+    # and models still ran to the 24-step ceiling, so the budget is enforced here.
+    planner_max_tool_steps: int = 3
 
     # workflow
     max_concurrency: int = 1

@@ -295,6 +295,14 @@ def merge_written_files(output: CoderOutput, written: dict[str, str]) -> dict[st
     return merged
 
 
+def max_tool_steps_for(role: Role | str, settings: Settings) -> int:
+    """Per-role tool budget: the planner gets a hard, small cap."""
+    name = role.value if isinstance(role, Role) else str(role)
+    if name == Role.PLANNER.value:
+        return settings.planner_max_tool_steps
+    return settings.max_tool_steps
+
+
 class Worker:
     def __init__(
         self,
@@ -845,7 +853,7 @@ class Worker:
                 model=model,
                 messages=messages,
                 tools=tools,
-                max_steps=self.settings.max_tool_steps,
+                max_steps=max_tool_steps_for(role, self.settings),
                 execute_tool=execute,
                 temperature=0.2,
                 num_ctx=self.settings.num_ctx,
