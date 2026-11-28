@@ -10,7 +10,9 @@ echo "pre-commit: ruff check ..."
 }
 
 echo "pre-commit: pytest tests/ -q ..."
-.venv/bin/python -m pytest tests/ -q || {
+# Shield the repo venv from a leaked host PYTHONPATH/PYTHONHOME (same as
+# scripts/run-tests.sh) or a contaminated pydantic_core breaks collection.
+env -u PYTHONPATH -u PYTHONHOME .venv/bin/python -m pytest tests/ -q || {
   echo "pre-commit: pytest failed (git commit --no-verify to skip)" >&2
   exit 1
 }
