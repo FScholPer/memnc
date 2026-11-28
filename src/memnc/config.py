@@ -14,6 +14,19 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .schema import Role
 
 
+def host_reachable_url(url: str, *, in_container: bool) -> str:
+    """Map the compose-only hostname onto loopback for host-side tools.
+
+    ``.env`` says ``http://host.docker.internal:11434`` because the workers run in
+    containers. The same file is read by ``meshctl doctor`` on the host, where
+    that name does not resolve: the inference probe failed with
+    ``Name or service not known`` even though both backends were up.
+    """
+    if in_container:
+        return url
+    return url.replace("host.docker.internal", "127.0.0.1")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -21,6 +34,11 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+
+    def model_post_init(self, __context: object) -> None:
+        self.inference_base_url = host_reachable_url(
+            self.inference_base_url, in_container=Path("/.dockerenv").exists()
+        )
 
     # identity / transport
     role: Role = Role.CODER
