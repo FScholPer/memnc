@@ -586,6 +586,7 @@ async def cmd_update(args: argparse.Namespace, settings: Settings) -> int:
             "ref": args.ref,
             "force": args.force,
             "dry_run": args.dry_run,
+            "drain_timeout": args.drain_timeout,
             "requested_by": "meshctl",
         }
         statuses: dict[str, str] = {}
@@ -1229,6 +1230,28 @@ def _mesh_dep_checker(settings: Settings) -> Callable[[str], Awaitable[bool]]:
     return check
 
 
+MESH_NOT_READY_BACKOFF_S = 5.0
+
+
+def is_mesh_not_ready(exc: BaseException) -> bool:
+    """True when a submit failed because nothing answers on the subject yet."""
+    text = str(exc).lower()
+    return "no responders" in text
+
+
+async def _release_claim(store, backlog_id: str) -> None:
+    """Put a claimed entry back to planned without touching its attempt budget."""
+    task = await store.get(backlog_id)
+    if task is None:
+        return
+    task.status = "planned"
+    task.claimant = ""
+    task.claimed_at = ""
+    task.mesh_task_id = ""
+    kv = await store._ensure_kv()
+    await kv.put(task.id, task.model_dump_json().encode())
+
+
 async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
     """One claim->submit->watch->mark cycle. Returns True when work was done."""
     store = await _backlog_store(client)
@@ -1266,6 +1289,14 @@ async def _driver_cycle(client, settings: Settings, driver: str) -> bool:
         await store.mark(claimed.id, final, mesh_task_id=mesh_task_id)
         print(f"{driver}: {claimed.id} -> {final} (mesh {mesh_task_id})", flush=True)
     except Exception as exc:  # noqa: BLE001 - failed submission burns one attempt
+        if is_mesh_not_ready(exc):
+            # "no responders" means nothing is subscribed to the submit subject
+            # yet (orchestrator still starting). Burning an attempt here cost 43
+            # backlog entries in one second on 2026-11-28: re-plan and wait.
+            await _release_claim(store, claimed.id)
+            print(f"{driver}: {claimed.id} -> planned again (mesh api not ready: {exc})", flush=True)
+            await asyncio.sleep(MESH_NOT_READY_BACKOFF_S)
+            return True
         final = "failed"
         await store.mark(claimed.id, "failed")
         print(f"{driver}: {claimed.id} -> failed ({exc})", flush=True)
@@ -1374,7 +1405,11 @@ async def cmd_backlog_reset(args: argparse.Namespace, settings: Settings) -> int
         task.claimant = ""
         task.claimed_at = ""
         task.mesh_task_id = ""
-        task.updated_at = task.updated_at
+        if args.reset_attempts:
+            # After an outage every entry may sit at MAX_ATTEMPTS; without this
+            # a reset lands in `planned` but the next failure re-fails it at once.
+            task.attempts = 0
+        task.updated_at = datetime.now(UTC).isoformat(timespec="seconds")
         kv = await store._ensure_kv()
         await kv.put(task.id, task.model_dump_json().encode())
         print(f"{task.id} -> planned")
@@ -1606,6 +1641,7 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--force", action="store_true", help="update even with active tasks")
     update.add_argument("--dry-run", action="store_true")
     update.add_argument("--wait", type=int, default=0, help="seconds to follow status events")
+    update.add_argument("--drain-timeout", type=int, default=900, help="seconds to wait for idle")
     update.set_defaults(func=cmd_update)
 
     exp = subparsers.add_parser(
@@ -1862,6 +1898,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     backlog_reset = subparsers.add_parser("backlog-reset", help="re-plan a backlog entry")
     backlog_reset.add_argument("backlog_id")
+    backlog_reset.add_argument(
+        "--reset-attempts", action="store_true", help="also zero the attempt counter"
+    )
     backlog_reset.set_defaults(func=cmd_backlog_reset)
 
     backlog_del = subparsers.add_parser(

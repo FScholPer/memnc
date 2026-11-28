@@ -33,10 +33,24 @@ ssh -o BatchMode=yes -o ConnectTimeout=8 192.168.8.180 \
     'cd ~/memnc && env -u NATS_URL -u NATS_TOKEN -u NATS_NKEYS_SEED docker compose up -d worker-planner worker-coder worker-critic' \
     2>&1 | tail -1 || echo "   node-c unreachable - run the same command there by hand"
 
-sleep 10
+echo "3b/6 wait for the orchestrator subscription"
+for _ in $(seq 1 30); do
+    if docker logs memnc-orchestrator-1 2>&1 | grep -q "orchestrator ready"; then
+        echo "   orchestrator ready"
+        break
+    fi
+    sleep 1
+done
+# A driver started before the submit subject has a responder burns one attempt
+# per claim ("no responders"); the 2026-11-28 wake failed all 43 entries that way.
+
+sleep 5
 echo "4/6 resume nodes"
-for node in node-a node-b node-c; do
-    PYTHONPATH= .venv/bin/meshctl resume "$node" >/dev/null 2>&1 && echo "   resumed $node" || echo "   $node: resume failed"
+for role in planner coder critic; do
+    for suffix in a b c; do
+        node="node-$suffix-$role"
+        PYTHONPATH= .venv/bin/meshctl resume "$node" >/dev/null 2>&1 && echo "   resumed $node" || true
+    done
 done
 
 echo "5/6 timers + driver"
