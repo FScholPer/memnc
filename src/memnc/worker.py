@@ -68,7 +68,12 @@ from .schema import (
     reputation_key,
     should_propose_retirement,
 )
-from .synergy import compute_server_success, should_withdraw
+from .sim import SimStore, default_path
+from .synergy import (
+    compute_server_success,
+    last_server_seen_at,
+    should_withdraw,
+)
 from .version import code_version, is_stale
 from .vram_probe import fetch_loaded_models
 
@@ -834,14 +839,19 @@ class Worker:
         # M11: agents as submitters — every role may throw sub-tasks back
         # into the mesh (bounded by max_submit_depth in the orchestrator).
         tools.append(MESH_SUBMIT_TOOL)
+        user_prompt = build_user_prompt(
+            role, envelope.payload or {}, self._message_tuple(envelope)
+        )
+        # SIM self-improvement loop (arXiv 2611.18856): feed the planner the
+        # measured outcome of past edits so it avoids repeating failures.
+        # Only the planner plans change; the other roles execute, so the digest
+        # is scoped to Role.PLANNER and filtered to the active model.
+        sim_digest = self._sim_digest_for(model)
+        if sim_digest and role is Role.PLANNER:
+            user_prompt = f"{user_prompt}\n\n{sim_digest}"
         messages = [
             {"role": "system", "content": SYSTEM_PROMPTS[role]},
-            {
-                "role": "user",
-                "content": build_user_prompt(
-                    role, envelope.payload or {}, self._message_tuple(envelope)
-                ),
-            },
+            {"role": "user", "content": user_prompt},
         ]
 
         async def execute(name: str, arguments: dict) -> str:
@@ -1012,6 +1022,21 @@ class Worker:
         if result.get("ok") and "path" in arguments and "content" in arguments:
             self._written_files[str(arguments["path"])] = str(arguments["content"])
 
+    def _sim_digest_for(self, model: str) -> str:
+        """SIM digest block for the planner prompt, filtered to ``model``.
+
+        Fails open: any load/parse problem returns "" so the planner prompt is
+        never broken. The simulator store is read-only here; it is written by
+        the memnc-sim-sync timer, so the loop is closed without worker writes.
+        """
+        try:
+            path = default_path(self.settings.experience_store_path)
+            store = SimStore.load(path)
+            return store.digest(limit=12, model=model)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("SIM digest unavailable: %s", exc, exc_info=True)
+            return ""
+
     async def _execute_tool(self, envelope: Envelope, name: str, arguments: dict) -> str:
         # M11: mesh_submit is a built-in (no MCP needed) — intercept first.
         if name == "mesh_submit":
@@ -1142,13 +1167,19 @@ class Worker:
                 # track records on this role.
                 withdrawn = False
                 if self.settings.claim_synergy_gate:
-                    _stats = compute_server_success(await self.bus.list_observations())
+                    _observations = await self.bus.list_observations()
+                    _stats = compute_server_success(
+                        _observations,
+                        window=self.settings.claim_synergy_window,
+                    )
                     _server = f"{self.settings.node_name}:{self.settings.model_for(self.role)}"
                     withdrawn = should_withdraw(
                         _stats,
                         _server,
                         min_samples=self.settings.claim_synergy_min_samples,
                         min_ratio=self.settings.claim_synergy_min_ratio,
+                        last_seen_at=last_server_seen_at(_observations, _server),
+                        cooldown_s=self.settings.claim_synergy_cooldown_s,
                     )
                     if withdrawn:
                         log.info(

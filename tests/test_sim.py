@@ -92,6 +92,28 @@ def test_save_load_roundtrip_and_digest(tmp_path: Path):
     assert "claim-starvation" in digest and "nats-no-responders" in digest
 
 
+def test_digest_filters_by_model(tmp_path: Path):
+    store = SimStore.load(tmp_path / "sim.json")
+    # same root cause, different serving models
+    store.observe(TaskObservation(
+        task_id="t-qa", trace_id="tr-qa", task="plan work", outcome="failed",
+        error="All connection attempts failed",
+        route={"planner": "node-a:qwen36-a3b-32k"}))
+    store.observe(TaskObservation(
+        task_id="t-qb", trace_id="tr-qb", task="plan work", outcome="failed",
+        error="All connection attempts failed",
+        route={"planner": "node-c:bonsai25-27b"}))
+
+    only_qwen = store.digest(model="qwen36-a3b-32k")
+    only_bonsai = store.digest(model="bonsai25-27b")
+    assert "inference-unreachable" in only_qwen
+    assert "inference-unreachable" in only_bonsai
+    # a model with no failures of its own yields the empty marker
+    assert store.digest(model="nonexistent-model") == "SIM: no entries yet."
+    # no filter -> everything
+    assert store.digest() != "SIM: no entries yet."
+
+
 def test_default_path_sits_next_to_experience_store():
     assert default_path("/repo/data/experience.json") == Path("/repo/data/sim.json")
 

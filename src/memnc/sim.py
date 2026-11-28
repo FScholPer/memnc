@@ -277,9 +277,17 @@ class SimStore:
     def show(self, root_cause: str) -> dict[str, Any] | None:
         return self.entries.get(root_cause)
 
-    def digest(self, limit: int = 12) -> str:
-        """Compact block for the proposer/selector: one line per root cause."""
-        rows = [r for r in self.problems() if r["edits"] or r["observed"]][:limit]
+    def digest(self, limit: int = 12, model: str = "") -> str:
+        """Compact block for the proposer/selector: one line per root cause.
+
+        With a non-empty ``model`` only root causes observed on that model are
+        shown, so a proposer sees the failure history that actually applies to
+        the backend it is about to steer.
+        """
+        rows = [r for r in self.problems() if r["edits"] or r["observed"]]
+        if model:
+            rows = [r for r in rows if self._seen_on_model(r["root_cause"], model)]
+        rows = rows[:limit]
         if not rows:
             return "SIM: no entries yet."
         lines = ["SIM (root cause | edits | observed failures | last verdict | last edit):"]
@@ -289,6 +297,13 @@ class SimStore:
                 f"{r['last_verdict']} | {r['last_edit'][:80]}"
             )
         return "\n".join(lines)
+
+    def _seen_on_model(self, root_cause: str, model: str) -> bool:
+        entry = self.entries.get(root_cause) or {}
+        for a in entry.get("attempts") or []:
+            if model in ((a.get("provenance") or {}).get("models") or []):
+                return True
+        return False
 
     def stats(self) -> dict[str, int]:
         return {
