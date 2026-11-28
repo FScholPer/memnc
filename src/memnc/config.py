@@ -104,6 +104,12 @@ class Settings(BaseSettings):
     claim_synergy_gate: bool = True
     claim_synergy_min_samples: int = 3
     claim_synergy_min_ratio: float = 0.3
+    # Only the most recent N observations per server feed the gate, so a
+    # benched server can earn its way back instead of staying dead forever.
+    claim_synergy_window: int = 20
+    # After this long without a new observation a benched server may try one
+    # probe claim; otherwise the gate deadlocks (no claim -> no evidence).
+    claim_synergy_cooldown_s: int = 1800
     # P4 slice 2 (node update logic): when enabled, a worker refuses any
     # dispatch command whose mesh_version differs from its own code
     # fingerprint — stale nodes stop claiming until they upgrade.
@@ -236,6 +242,12 @@ class Settings(BaseSettings):
     # Model management twin: staleness kills a node in the
     # allocation matrix; the model_manager announces health on this interval.
     twin_stale_s: int = 30
+    # Q4 positive test gate: even when the critic approves, run the pytest
+    # tests that cover the changed python modules and let real failures
+    # override the approval. Fills the asymmetry where a wrong approval
+    # (topic-bug / fabricated sync-nc module) sailed through because the old
+    # verify-gate bailed at `if critique.approved: return`.
+    positive_test_gate: bool = True
     health_interval_s: int = 5
     # llauncher MCP server command line (stdio), run by the model_manager.
     # Real default per Hermes config: <venv python> -m llauncher.mcp_server.
@@ -280,8 +292,8 @@ class Settings(BaseSettings):
     inference_fallback_api_key: str | None = None
     # "primary=fallback,primary2=fallback2" model name remapping.
     inference_fallback_model_map: str = ""
-    model_planner: str = "qwen2.5:7b"
-    model_coder: str = "qwen2.5-coder:7b"
+    model_planner: str = "qwen36-a3b-32k"
+    model_coder: str = "qwen36-a3b-32k"
     model_critic: str = "llama3.1:8b"
     num_ctx: int = 8192
     num_predict: int = 4096
@@ -316,6 +328,10 @@ class Settings(BaseSettings):
     telegram_quiet_progress: bool = True
     telegram_roster_updates: bool = False
     telegram_pending_requests: bool = False
+    # E8/§14.10: escalate parked work as a DM once it has waited longer than
+    # console_view.PARK_ALERT_AFTER_S (10 min). On by default -- this is the
+    # one push the operator cannot afford to miss; deduped per task.
+    telegram_park_alerts: bool = True
 
     def model_for(self, role: Role) -> str:
         return {

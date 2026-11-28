@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -866,12 +867,15 @@ class Worker:
         user_prompt = build_user_prompt(
             role, envelope.payload or {}, self._message_tuple(envelope)
         )
-        # SIM self-improvement loop (arXiv 2611.18856): feed the planner the
-        # measured outcome of past edits so it avoids repeating failures.
-        # Only the planner plans change; the other roles execute, so the digest
-        # is scoped to Role.PLANNER and filtered to the active model.
+        # SIM self-improvement loop (arXiv 2611.18856): feed the measured
+        # outcome of past edit-groups so failures are not repeated. The planner
+        # plans change and must avoid repeating failures; the critic judges
+        # correctness/completeness against the plan and must be aware of the
+        # same empirically-recorded failure patterns (Q4: critic was a pure
+        # language verdict with no failure context). Executors (coder) stay
+        # unscoped. Digest is filtered to the active model.
         sim_digest = self._sim_digest_for(model)
-        if sim_digest and role is Role.PLANNER:
+        if sim_digest and role in (Role.PLANNER, Role.CRITIC):
             user_prompt = f"{user_prompt}\n\n{sim_digest}"
         messages = [
             {"role": "system", "content": SYSTEM_PROMPTS[role]},
@@ -1391,6 +1395,7 @@ class Worker:
                 except Exception:  # noqa: BLE001 - reputation is best effort
                     log.warning("reputation recording failed", exc_info=True)
                 await self._acceptance_gate(snapshot)
+                await self._test_gate(snapshot)
                 await self._verify_gate(snapshot)
                 event = Event("result", ok=True, approved=snapshot.critique.approved)
         if (
@@ -1471,6 +1476,7 @@ class Worker:
         except Exception:  # noqa: BLE001 - reputation is best effort
             log.warning("reputation recording failed", exc_info=True)
         await self._acceptance_gate(snapshot)
+        await self._test_gate(snapshot)
         await self._verify_gate(snapshot)
         snapshot.record("route.self_reflect", f"critique round {snapshot.revisions}")
         await emit_debate(self.bus, snapshot, Role.CRITIC)
@@ -1573,6 +1579,99 @@ class Worker:
             )
         ] + list(critique.issues or [])
         snapshot.record("acceptance.failed", fails[:500])
+
+    async def _test_gate(self, snapshot: TaskSnapshot) -> None:
+        """Q4 positive gate: run pytest over the tests covering changed modules.
+
+        Unlike ``_verify_gate`` this does **not** bail on approval. It turns an
+        *approved* verdict into a *rejected* one when the real test suite for a
+        changed module fails, and it records a gap when no covering test exists
+        — the case (topic-bug, fabricated sync-``nc``, 0 tests) that sailed
+        through because approval skipped every deterministic check.
+        """
+        if not self.settings.positive_test_gate:
+            return
+        critique = snapshot.critique
+        if critique is None:
+            return
+        files = snapshot.code.files if snapshot.code else []
+        py_files = [f for f in files if f.path.endswith(".py")]
+        if not py_files:
+            return
+        root = Path(self.settings.workspace_root)
+        # Candidate test files: test_<module>.py next to the module, or under
+        # tests/. Collect both module name and basename variants.
+        candidates: set[Path] = set()
+        for f in py_files:
+            stem = Path(f.path).stem  # module basename without .py
+            for cand in (f"test_{stem}.py", f"{stem}_test.py"):
+                for base in (root, root / "tests"):
+                    p = base / cand
+                    if p.is_file():
+                        candidates.add(p)
+        # No direct test file matches: record the missing-coverage gap instead
+        # of inventing a run — the exact hole that let the untested module in.
+        targets = sorted(str(p) for p in candidates)
+        if not targets:
+            mods = {Path(f.path).stem for f in py_files}
+            critique.issues = critique.issues or []
+            critique.issues.append(
+                CriticIssue(
+                    severity="minor",
+                    issue=(
+                        "[test-gate] no pytest file found covering changed "
+                        f"modules ({', '.join(sorted(mods))})"
+                    ),
+                    fix="add a test_*.py covering the changed module(s)",
+                )
+            )
+            log.info(
+                "pos test gate: no covering test for %s; approval stands w/ gap",
+                sorted(mods),
+            )
+            return
+        env = minimal_env(("PYTHONPATH",))
+        env["PYTHONPATH"] = str(root) + os.pathsep + env.get("PYTHONPATH", "")
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            *targets,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            cwd=str(root),
+            env=env,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=180)
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            joined = "[test-gate] pytest TIMEOUT (>180s)"
+        else:
+            joined = out.decode(errors="replace").strip()
+        tail = (joined or "")[-1500:]
+        log.info("positive test gate exit=%s for %s", proc.returncode, targets)
+        if proc.returncode == 0:
+            critique.summary = (
+                "[test-gate] pytest passed for changed modules.\n"
+                + tail
+            )
+            return
+        # Real failure overrides the approval, mirroring the verify-gate.
+        critique.approved = False
+        critique.summary = (
+            "[test-gate] covering pytest FAILED; approval overridden.\n" + tail
+        )
+        critique.issues = [
+            CriticIssue(
+                severity="blocker",
+                issue=f"[test-gate] pytest failed for changed modules:\n{tail}",
+                fix="make the covering tests pass; run the reported test file(s)",
+            )
+        ]
+        log.warning("positive test gate REJECTED approval on %s", targets)
 
     async def _verify_gate(self, snapshot: TaskSnapshot) -> None:
         """M14 deterministic verification gate.

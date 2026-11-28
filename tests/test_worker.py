@@ -166,6 +166,76 @@ def test_mesh_submit_reports_orchestrator_rejection_as_failure():
     from memnc.worker import Worker
 
 
+def test_test_gate_flips_false_approval_on_real_test_failure(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from memnc.worker import Worker
+
+    (tmp_path / "app.py").write_text("def add(a, b): return a + b\n")
+    (tmp_path / "test_app.py").write_text(
+        "from app import add\n\ndef test_add():\n    assert add(1, 1) == 3\n"
+    )
+    worker = Worker.__new__(Worker)
+    worker.settings = SimpleNamespace(
+        workspace_root=str(tmp_path), positive_test_gate=True
+    )
+    crit = SimpleNamespace(approved=True, summary="", issues=[])
+    snap = SimpleNamespace(
+        critique=crit,
+        code=SimpleNamespace(files=[SimpleNamespace(path="app.py")]),
+    )
+    asyncio.run(worker._test_gate(snap))
+    assert crit.approved is False
+    assert crit.issues and crit.issues[0].severity == "blocker"
+    assert "[test-gate]" in crit.issues[0].issue
+
+
+def test_test_gate_keeps_approval_with_green_tests(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from memnc.worker import Worker
+
+    (tmp_path / "app.py").write_text("def add(a, b): return a + b\n")
+    (tmp_path / "test_app.py").write_text(
+        "from app import add\n\ndef test_add():\n    assert add(1, 1) == 2\n"
+    )
+    worker = Worker.__new__(Worker)
+    worker.settings = SimpleNamespace(
+        workspace_root=str(tmp_path), positive_test_gate=True
+    )
+    crit = SimpleNamespace(approved=True, summary="", issues=[])
+    snap = SimpleNamespace(
+        critique=crit,
+        code=SimpleNamespace(files=[SimpleNamespace(path="app.py")]),
+    )
+    asyncio.run(worker._test_gate(snap))
+    assert crit.approved is True
+    assert "[test-gate] pytest passed" in crit.summary
+
+
+def test_test_gate_records_gap_when_no_covering_test(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from memnc.worker import Worker
+
+    (tmp_path / "app.py").write_text("def add(a, b): return a + b\n")
+    worker = Worker.__new__(Worker)
+    worker.settings = SimpleNamespace(
+        workspace_root=str(tmp_path), positive_test_gate=True
+    )
+    crit = SimpleNamespace(approved=True, summary="", issues=[])
+    snap = SimpleNamespace(
+        critique=crit,
+        code=SimpleNamespace(files=[SimpleNamespace(path="app.py")]),
+    )
+    asyncio.run(worker._test_gate(snap))
+    assert crit.approved is True  # approval stands, gap is only flagged
+    assert crit.issues and "no pytest file found" in crit.issues[0].issue
+
+
 def test_command_for_finished_task_is_acked_without_running():
     import asyncio
     from types import SimpleNamespace
