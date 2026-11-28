@@ -48,10 +48,11 @@ class Brief:
     wait_input: list[str] = field(default_factory=list)
     stuck: list[str] = field(default_factory=list)
     exhausted: list[str] = field(default_factory=list)
+    approvals: list[str] = field(default_factory=list)
 
     @property
     def needs_attention(self) -> bool:
-        return bool(self.wait_input or self.stuck or self.exhausted) or (
+        return bool(self.wait_input or self.stuck or self.exhausted or self.approvals) or (
             not self.mesh_up or self.driver != "active"
         )
 
@@ -60,6 +61,7 @@ def summarize(
     snapshots: Iterable[TaskSnapshot],
     backlog: Iterable[Any],
     *,
+    approval_requests: Iterable[Any] = (),
     driver: str,
     now: datetime | None = None,
     mesh_up: bool = True,
@@ -79,6 +81,9 @@ def summarize(
         attempts = getattr(entry, "attempts", 0)
         if status == "failed" and attempts >= MAX_ATTEMPTS:
             brief.exhausted.append(getattr(entry, "id", "?"))
+    for request in approval_requests:
+        if getattr(request, "status", "") == "pending":
+            brief.approvals.append(f"{getattr(request, 'action', '?')}:{getattr(request, 'model', '?')}")
     brief.wait_input.sort()
     brief.stuck.sort()
     brief.exhausted.sort()
@@ -95,6 +100,12 @@ def render(brief: Brief) -> str:
             "wait_input=" + (",".join(brief.wait_input) or "-"),
             "stuck=" + (",".join(brief.stuck) or "-"),
             "backlog_exhausted=" + (",".join(brief.exhausted[:8]) or "-"),
+            "approvals="
+            + (
+                f"{len(brief.approvals)} " + ",".join(sorted(set(brief.approvals))[:4])
+                if brief.approvals
+                else "-"
+            ),
         ]
     )
 
@@ -135,6 +146,7 @@ async def collect(settings) -> Brief:
             except Exception:  # noqa: BLE001 - foreign payload in the bucket
                 continue
         backlog = await BacklogStore(bus.js).list()
+        requests = await bus.list_model_requests()
     finally:
         await bus.close()
-    return summarize(snapshots, backlog, driver=driver)
+    return summarize(snapshots, backlog, approval_requests=requests, driver=driver)

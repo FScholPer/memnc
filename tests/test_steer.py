@@ -59,6 +59,34 @@ def test_render_is_stable_for_the_same_situation():
     assert "T" not in first  # no timestamps: a monitor must not fire on time alone
 
 
+class _Request:
+    def __init__(self, action: str, model: str, status: str = "pending") -> None:
+        self.action = action
+        self.model = model
+        self.status = status
+
+
+def test_pending_approvals_are_surfaced_and_need_attention():
+    brief = summarize(
+        [],
+        [],
+        approval_requests=[_Request("retire", "qwen2.5-coder:7b")],
+        driver="active",
+    )
+    assert brief.needs_attention is True
+    assert "approvals=1 retire:qwen2.5-coder:7b" in render(brief)
+
+
+def test_decided_requests_do_not_raise_attention():
+    brief = summarize(
+        [],
+        [],
+        approval_requests=[_Request("retire", "qwen2.5-coder:7b", status="approved")],
+        driver="active",
+    )
+    assert brief.needs_attention is False
+
+
 def test_dead_mesh_is_reported_without_traceback():
     brief = summarize([], [], driver="inactive", mesh_up=False)
     assert brief.needs_attention is True
