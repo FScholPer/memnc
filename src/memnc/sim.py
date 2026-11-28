@@ -101,8 +101,29 @@ def classify(error: str | None, *, outcome: str = "") -> str | None:
     return _fallback_slug(text)
 
 
+def _dt(value: object) -> datetime:
+    """Parse a stored timestamp for comparison.
+
+    Entries come from two writers with different formats: observations carry
+    ``...T01:08:52Z`` (seconds, Z) while the store writes microseconds with
+    ``+00:00``. Comparing those as strings puts ``Z`` *after* ``.`` and flips
+    before/after, so every comparison goes through this parser.
+    """
+    text = str(value or "")
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=UTC)
+
+
 def _now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    """Microsecond ISO timestamp.
+
+    Second precision made an edit and an observation in the same second
+    indistinguishable, so evidence counted pre-edit failures as post-edit runs
+    (and vice versa). Ordering must be unambiguous.
+    """
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 @dataclass
@@ -167,13 +188,14 @@ class SimStore:
         verdict: str = "unknown",
         provenance: dict[str, Any] | None = None,
         symptom: str = "",
+        at: str | None = None,
     ) -> dict[str, Any]:
         if verdict not in VERDICTS:
             raise ValueError(f"verdict must be one of {VERDICTS}")
         entry = self._entry(root_cause, symptom)
         attempt = {
             "kind": "edit",
-            "at": _now(),
+            "at": at or _now(),
             "component": component,
             "change": change,
             "rationale": rationale,
@@ -298,10 +320,11 @@ class SimStore:
         runs = [r for r in self.runs if not model or model in (r.get("models") or [])]
         rows = []
         for edit in edits:
-            failures_before = [o for o in observed if o["at"] < edit["at"]]
-            failures_after = [o for o in observed if o["at"] >= edit["at"]]
-            runs_before = [r for r in runs if r["at"] < edit["at"]]
-            runs_after = [r for r in runs if r["at"] >= edit["at"]]
+            edited_at = _dt(edit["at"])
+            failures_before = [o for o in observed if _dt(o["at"]) < edited_at]
+            failures_after = [o for o in observed if _dt(o["at"]) >= edited_at]
+            runs_before = [r for r in runs if _dt(r["at"]) < edited_at]
+            runs_after = [r for r in runs if _dt(r["at"]) >= edited_at]
             if not runs_after:
                 suggested = "unknown"  # nothing ran since the edit: no evidence yet
             elif not failures_after:

@@ -1,0 +1,11 @@
+#!/bin/bash
+# Pre-push: the automated acceptance gate must be green before anything leaves
+# this machine. The review itself is not automated (see docs/acceptance.md).
+# Skip with: git push --no-verify
+cd "$(git rev-parse --show-toplevel)" || exit 1
+echo "pre-push: acceptance gate ..."
+env -u NATS_URL -u NATS_TOKEN -u NATS_NKEYS_SEED \
+    .venv/bin/python scripts/acceptance.py --base origin/main || {
+    echo "pre-push: acceptance gate failed" >&2
+    exit 1
+}
