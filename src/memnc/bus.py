@@ -47,6 +47,7 @@ from .schema import (
     SUBJECT_EVENTS,
     SUBJECT_MODEL_DECISION,
     SUBJECT_RESULT,
+    SUBJECT_SHUTDOWN,
     TERMINAL_STATES,
     TRUST_ACCRUE,
     TRUST_BUCKET,
@@ -68,6 +69,7 @@ from .schema import (
     TaskState,
     TrustEntry,
     background_key,
+    new_id,
     now_iso,
     reputation_key,
     satisfies,
@@ -453,6 +455,26 @@ class Bus:
             payload={"event": "model.decision", "request": request.model_dump()},
         )
         await self.nc.publish(SUBJECT_MODEL_DECISION, envelope.model_dump_json().encode())
+
+    async def publish_shutdown(
+        self, *, node: str | None = None, reason: str = "control"
+    ) -> None:
+        """Broadcast a graceful-stop signal to workers (Q6).
+
+        Published only by the orchestrator after a grant-checked control
+        command. Workers subscribe on ``mesh.shutdown`` (never publish) and
+        stop their local loops on a matching broadcast. When ``node`` is given
+        only that node responds; otherwise every worker shuts down.
+        """
+        assert self.nc is not None
+        envelope = Envelope(
+            task_id="shutdown",
+            trace_id=new_id(),
+            kind=Kind.EVENT,
+            node=node,
+            payload={"event": "shutdown", "reason": reason},
+        )
+        await self.nc.publish(SUBJECT_SHUTDOWN, envelope.model_dump_json().encode())
 
     # -- M9: capability grants (permission chain) --------------------------
     async def ensure_grants(self) -> None:

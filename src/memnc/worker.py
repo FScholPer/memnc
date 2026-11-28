@@ -45,6 +45,7 @@ from .schema import (
 from .schema import (
     SUBJECT_HEARTBEAT,
     SUBJECT_RESULT,
+    SUBJECT_SHUTDOWN,
     SUBJECT_SUBMIT_NODE,
     TERMINAL_STATES,
     Background,
@@ -347,6 +348,10 @@ class Worker:
             await client.start()
             self.tools = client
         self._subscription = await self.bus.pull_commands(self.role)
+        # Q6: graceful stop broadcast on mesh.shutdown (workers never publish).
+        # An envelope node targets one worker; None stops every worker.
+        assert self.bus.nc is not None
+        await self.bus.nc.subscribe(SUBJECT_SHUTDOWN, cb=self._on_shutdown)
         log.info(
             "worker ready",
             extra={
@@ -370,6 +375,25 @@ class Worker:
         """T4: True while this node is human-paused (no claims)."""
         node = await self.bus.get_node(self.settings.node_name)
         return node is not None and node.paused
+
+    async def _on_shutdown(self, msg) -> None:
+        """Q6: respond to a graceful-stop broadcast on mesh.shutdown.
+
+        Workers only ever subscribe here, never publish. An envelope ``node``
+        targets one worker; None means stop every worker. Best effort.
+        """
+        try:
+            envelope = Envelope.model_validate_json(msg.data)
+        except Exception:  # noqa: BLE001 - never let a bad broadcast kill us
+            log.warning("ignoring unparseable shutdown broadcast")
+            return
+        if envelope.node is not None and envelope.node != self.settings.node_name:
+            return  # targeted at another worker
+        log.info(
+            "shutdown broadcast received",
+            extra={"node": self.settings.node_name, "target": envelope.node or "*"},
+        )
+        await self.stop()
 
     async def aclose(self) -> None:
         self._stop.set()

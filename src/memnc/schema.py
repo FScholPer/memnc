@@ -124,6 +124,11 @@ def reputation_key(model: str) -> str:
 # before it touches the mesh. Response is request-reply JSON.
 SUBJECT_CONTROL = "mesh.control"
 
+# Q6: graceful worker shutdown. Published only by the orchestrator after a
+# grant-checked control command; workers subscribe (never publish) and stop
+# their local loops on a matching broadcast.
+SUBJECT_SHUTDOWN = "mesh.shutdown"
+
 
 class ControlCommand(BaseModel):
     """T2: one human intervention command, issued via an approved channel."""
@@ -137,6 +142,7 @@ class ControlCommand(BaseModel):
         "answer",
         "pause_node",
         "resume_node",
+        "shutdown",
     ]
     agent_id: str  # who acts — grant-checked against the M9 registry
     task: str = ""  # submit only

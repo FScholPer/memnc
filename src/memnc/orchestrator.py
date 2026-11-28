@@ -503,6 +503,17 @@ class Orchestrator:
                     extra={"node": cmd.node, "by": cmd.agent_id, "agents": withdrawn},
                 )
                 await message.respond(json.dumps({"ok": True}).encode())
+            elif cmd.action == "shutdown":
+                # Q6: graceful broadcast stop on mesh.shutdown. When a node is
+                # named only that worker responds; otherwise all workers stop
+                # their local loops (workers never publish on this subject).
+                node = cmd.node.strip() or None
+                await self.bus.publish_shutdown(node=node, reason=f"by {cmd.agent_id}")
+                log.info(
+                    "shutdown broadcast by human",
+                    extra={"node": node or "*", "by": cmd.agent_id},
+                )
+                await message.respond(json.dumps({"ok": True}).encode())
         except Exception as exc:  # noqa: BLE001
             log.exception("control command failed")
             try:
