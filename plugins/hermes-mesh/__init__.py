@@ -64,6 +64,71 @@ def mesh_brief(args: dict, **_: object) -> str:
     return _ok({"ok": rc == 0, "brief": out, "exit": rc})
 
 
+def mesh_tasks(args: dict, **_: object) -> str:
+    """Recent tasks, newest last, optionally filtered by state."""
+    rc, out = _run("tasks", "--json")
+    if rc != 0:
+        return _ok({"ok": False, "error": out or "meshctl tasks failed", "exit": rc})
+    try:
+        tasks = json.loads(out)
+    except json.JSONDecodeError:
+        return _ok({"ok": False, "error": "unparsable tasks output", "raw": out[:2000]})
+    state = str(args.get("state", "")).upper()
+    if state:
+        tasks = [t for t in tasks if str(t.get("state")) == state]
+    limit = int(args.get("limit", 20) or 20)
+    tasks = tasks[-limit:]
+    return _ok({"ok": True, "count": len(tasks), "tasks": tasks})
+
+
+def mesh_approvals(args: dict, **_: object) -> str:
+    """Pending model requests plus a duplicate summary (the gate's real problem)."""
+    rc, out = _run("mreqs", "--json")
+    if rc != 0:
+        return _ok({"ok": False, "error": out or "meshctl mreqs failed", "exit": rc})
+    try:
+        requests = json.loads(out)
+    except json.JSONDecodeError:
+        return _ok({"ok": False, "error": "unparsable mreqs output", "raw": out[:2000]})
+    pending = [r for r in requests if r.get("status") == "pending"]
+    groups: dict[str, int] = {}
+    for req in pending:
+        key = f"{req.get('action')}:{req.get('model')}"
+        groups[key] = groups.get(key, 0) + 1
+    return _ok(
+        {
+            "ok": True,
+            "pending": len(pending),
+            "duplicates": {k: v for k, v in groups.items() if v > 1},
+            "requests": pending[:25],
+        }
+    )
+
+
+def mesh_decide(args: dict, **_: object) -> str:
+    action = str(args.get("action", "")).strip()
+    request_id = str(args.get("request_id", "")).strip()
+    if action not in {"approve", "reject"} or not request_id:
+        return _ok({"ok": False, "error": "action (approve|reject) and request_id are required"})
+    cmd = ["decide", action, request_id, "--by", "hermes"]
+    rc, out = _run(*cmd)
+    return _ok({"ok": rc == 0, "action": action, "request_id": request_id, "output": out})
+
+
+def mesh_backlog_list(args: dict, **_: object) -> str:
+    rc, out = _run("backlog-list", "--json")
+    if rc != 0:
+        return _ok({"ok": False, "error": out or "meshctl backlog-list failed", "exit": rc})
+    try:
+        entries = json.loads(out)
+    except json.JSONDecodeError:
+        return _ok({"ok": False, "error": "unparsable backlog output", "raw": out[:2000]})
+    status = str(args.get("status", "")).strip().lower()
+    if status:
+        entries = [e for e in entries if str(e.get("status")) == status]
+    return _ok({"ok": True, "count": len(entries), "entries": entries[:60]})
+
+
 def mesh_task(args: dict, **_: object) -> str:
     task_id = str(args.get("task_id", "")).strip()
     if not task_id:
@@ -156,6 +221,45 @@ SCHEMAS = {
             "required": ["backlog_id"],
         },
     },
+    "mesh_tasks": {
+        "name": "mesh_tasks",
+        "description": "List tasks with state, owner and age; filter by state, newest last.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "state": {"type": "string", "description": "e.g. CODING, FAILED, WAIT_INPUT"},
+                "limit": {"type": "integer", "default": 20},
+            },
+        },
+    },
+    "mesh_approvals": {
+        "name": "mesh_approvals",
+        "description": (
+            "Pending model requests (T7 gate) with a duplicate summary. Approving is a "
+            "human decision: never bulk-approve, duplicates are not decisions."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+    "mesh_decide": {
+        "name": "mesh_decide",
+        "description": "Approve or reject one model request (T7 gate).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["approve", "reject"]},
+                "request_id": {"type": "string"},
+            },
+            "required": ["action", "request_id"],
+        },
+    },
+    "mesh_backlog_list": {
+        "name": "mesh_backlog_list",
+        "description": "Backlog entries with status, plan, attempts and mesh task id.",
+        "parameters": {
+            "type": "object",
+            "properties": {"status": {"type": "string", "description": "e.g. planned, failed, done"}},
+        },
+    },
     "mesh_driver": {
         "name": "mesh_driver",
         "description": "Read the driver state or start/stop/restart the backlog driver.",
@@ -177,6 +281,10 @@ def register(ctx) -> None:
     for name, handler in (
         ("mesh_brief", mesh_brief),
         ("mesh_task", mesh_task),
+        ("mesh_tasks", mesh_tasks),
+        ("mesh_approvals", mesh_approvals),
+        ("mesh_decide", mesh_decide),
+        ("mesh_backlog_list", mesh_backlog_list),
         ("mesh_backlog_reset", mesh_backlog_reset),
         ("mesh_driver", mesh_driver),
     ):

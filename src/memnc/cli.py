@@ -214,13 +214,34 @@ async def cmd_trace(args: argparse.Namespace, settings: Settings) -> int:
         await bus.close()
 
 
-async def cmd_tasks(_: argparse.Namespace, settings: Settings) -> int:
+async def cmd_tasks(args: argparse.Namespace, settings: Settings) -> int:
     bus = Bus(settings)
     await bus.connect()
     try:
         snapshots = await bus.list_tasks()
         if not snapshots:
             print("no tasks")
+            return 0
+        if getattr(args, "json", False):
+            import json as _json
+
+            print(
+                _json.dumps(
+                    [
+                        {
+                            "task_id": s.task_id,
+                            "state": s.state.value,
+                            "revisions": s.revisions,
+                            "claimed_by": s.claimed_by,
+                            "updated_at": s.updated_at,
+                            "parent_task_id": s.parent_task_id,
+                            "task": s.task[:200],
+                        }
+                        for s in sorted(snapshots, key=lambda s: s.created_at)
+                    ],
+                    indent=2,
+                )
+            )
             return 0
         for snapshot in sorted(snapshots, key=lambda s: s.created_at):
             terminal = "terminal" if snapshot.state in TERMINAL_STATES else "active"
@@ -647,7 +668,7 @@ async def cmd_roster(_: argparse.Namespace, settings: Settings) -> int:
         await bus.close()
 
 
-async def cmd_mreqs(_: argparse.Namespace, settings: Settings) -> int:
+async def cmd_mreqs(args: argparse.Namespace, settings: Settings) -> int:
     """T7.5: list model requests (pending first)."""
     bus = Bus(settings)
     await bus.connect()
@@ -655,6 +676,28 @@ async def cmd_mreqs(_: argparse.Namespace, settings: Settings) -> int:
         requests = await bus.list_model_requests()
         if not requests:
             print("no model requests")
+            return 0
+        if getattr(args, "json", False):
+            import json as _json
+
+            print(
+                _json.dumps(
+                    [
+                        {
+                            "request_id": r.request_id,
+                            "status": r.status,
+                            "action": r.action,
+                            "model": r.model,
+                            "reason": r.reason,
+                            "created_at": r.created_at,
+                            "decided_by": r.decided_by,
+                            "nodes_disk": list(r.nodes_disk),
+                        }
+                        for r in requests
+                    ],
+                    indent=2,
+                )
+            )
             return 0
         for r in requests:
             disk = f" disk@{','.join(r.nodes_disk)}" if r.nodes_disk else ""
@@ -1187,6 +1230,26 @@ async def cmd_backlog_list(args: argparse.Namespace, settings: Settings) -> int:
         tasks = await store.list()
         if args.plan_id:
             tasks = [t for t in tasks if t.plan_id == args.plan_id]
+        if getattr(args, "json", False):
+            import json as _json
+
+            print(
+                _json.dumps(
+                    [
+                        {
+                            "id": t.id,
+                            "status": t.status,
+                            "plan_id": t.plan_id,
+                            "attempts": t.attempts,
+                            "mesh_task_id": t.mesh_task_id,
+                            "title": t.title,
+                        }
+                        for t in tasks
+                    ],
+                    indent=2,
+                )
+            )
+            return 0
         for t in tasks:
             print(
                 f"{t.id}  {t.status:<8}  plan={t.plan_id or '-':<12} "
@@ -1799,9 +1862,11 @@ def build_parser() -> argparse.ArgumentParser:
     trace.set_defaults(func=cmd_trace)
 
     tasks = subparsers.add_parser("tasks", help="list tasks")
+    tasks.add_argument("--json", action="store_true", help="machine-readable output")
     tasks.set_defaults(func=cmd_tasks)
 
     mreqs = subparsers.add_parser("mreqs", help="T7.5: list model requests (pending first)")
+    mreqs.add_argument("--json", action="store_true", help="machine-readable output")
     mreqs.set_defaults(func=cmd_mreqs)
 
     decide = subparsers.add_parser(
@@ -1906,6 +1971,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     backlog_list = subparsers.add_parser("backlog-list", help="list backlog entries")
     backlog_list.add_argument("--plan-id", default="", help="filter by plan")
+    backlog_list.add_argument("--json", action="store_true", help="machine-readable output")
     backlog_list.set_defaults(func=cmd_backlog_list)
 
     plan_parser = subparsers.add_parser(
