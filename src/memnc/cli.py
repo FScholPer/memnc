@@ -1393,6 +1393,33 @@ def cmd_backlog_plan(args: argparse.Namespace, settings: Settings):
     return _backlog_plan(args, settings)
 
 
+async def cmd_steer(args: argparse.Namespace, settings: Settings) -> int:
+    """Deterministic steering brief (see memnc.steer)."""
+    from .steer import collect, render
+
+    brief = await collect(settings)
+    if args.json:
+        import json as _json
+
+        print(
+            _json.dumps(
+                {
+                    "mesh_up": brief.mesh_up,
+                    "driver": brief.driver,
+                    "active": brief.active,
+                    "wait_input": brief.wait_input,
+                    "stuck": brief.stuck,
+                    "backlog_exhausted": brief.exhausted,
+                    "needs_attention": brief.needs_attention,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(render(brief))
+    return 0
+
+
 async def cmd_backlog_reset(args: argparse.Namespace, settings: Settings) -> int:
     client = await _connect(settings)
     try:
@@ -1901,6 +1928,10 @@ def build_parser() -> argparse.ArgumentParser:
     backlog_reset.add_argument(
         "--reset-attempts", action="store_true", help="also zero the attempt counter"
     )
+
+    steer = subparsers.add_parser("steer", help="deterministic steering brief")
+    steer.add_argument("--json", action="store_true", help="machine-readable output")
+    steer.set_defaults(func=cmd_steer)
     backlog_reset.set_defaults(func=cmd_backlog_reset)
 
     backlog_del = subparsers.add_parser(

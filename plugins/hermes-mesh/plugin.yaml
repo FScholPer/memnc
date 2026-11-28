@@ -1,0 +1,11 @@
+name: mesh
+kind: standalone
+version: 0.1.0
+description: memnc mesh steering and control inside Hermes (brief, tasks, backlog, driver)
+author: The memnc authors
+homepage: https://github.com/dropicallus/memnc
+provides_tools:
+  - mesh_brief
+  - mesh_task
+  - mesh_backlog_reset
+  - mesh_driver
