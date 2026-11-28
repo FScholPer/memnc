@@ -25,7 +25,22 @@ dev = [
   "pytest>=8",
   "ruff>=0.8",
   "pytest-asyncio>=0.24",
+  "pytest-cov>=5",
 ]
+
+[tool.coverage.run]
+source = ["memnc"]
+branch = true
+# Standalone LoRA-EWC training is never wired into the mesh and is not part of
+# the mesh coverage contract: exclude it from the gate (see run-tests.sh).
+omit = ["*/training/*", "*/verifier_cli.py"]
+
+[tool.coverage.report]
+fail_under = 65
+show_missing = true
+skip_covered = true
+skip_empty = true
+precision = 0
 # Standalone LoRA-EWC training (src/memnc/training). Not used by the mesh.
 # Unpinned: CUDA and Unsloth builds depend on the host.
 train = [

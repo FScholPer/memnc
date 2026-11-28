@@ -18,7 +18,9 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install -e ".[dev]"
       - run: ruff check src tests
-      - run: python -m pytest tests/ -q
+      # Q2 coverage gate enforced in CI (same threshold as run-tests.sh).
+      # Integration tests are live-NATS-dependent (Q3) and run separately.
+      - run: python -m pytest tests/ -q --cov=memnc --cov-branch --cov-report=term-missing:skip-covered -m "not integration"
 
   gitleaks:
     runs-on: ubuntu-latest

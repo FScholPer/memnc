@@ -1,0 +1,10 @@
+# Q1/P3 gate: static analysis must run BEFORE commit, not only in CI.
+# Mirrors the [tool.ruff] select in pyproject.toml. Install with:
+#   pre-commit install
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.4
+    hooks:
+      - id: ruff
+        args: [check, --fix, --exit-non-zero-on-fix]
+      - id: ruff-format
