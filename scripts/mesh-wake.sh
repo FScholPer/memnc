@@ -24,7 +24,7 @@ done
 
 echo "2/6 nats + orchestrator + workers (this host)"
 env -u NATS_URL -u NATS_TOKEN -u NATS_NKEYS_SEED docker compose up -d \
-    nats orchestrator \
+    nats orchestrator telegram \
     worker-planner worker-coder worker-critic \
     worker-planner-b worker-coder-b worker-critic-b 2>&1 | tail -2
 
