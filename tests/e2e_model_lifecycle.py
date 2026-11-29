@@ -14,7 +14,7 @@ Voraussetzungen (Produktions-Setup):
   * NKey-Seed: secrets/<hostname>-gpu.nk (default) oder $MEMNC_NKEYS_SEED
 
 Nur wenn NATS_PUBLISH=1: echte Intents werden publiziert (Ausgangszustand
-muss `stopped` sein). Modell per --model (default glm47-flash-a3b, kleinster
+muss `stopped` sein). Modell per --model (default qwen38-27b-q4km,
 FP4). Dauer: bis zu 2× --timeout.
 """
 from __future__ import annotations
