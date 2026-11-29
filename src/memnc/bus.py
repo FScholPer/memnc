@@ -431,6 +431,43 @@ class Bus:
         await self.kv.put(reputation_key(model), rep.model_dump_json().encode())
         return rep
 
+    async def record_critic_feedback(
+        self,
+        coder_model: str,
+        critic_model: str,
+        *,
+        verdict_rejected: bool | None = None,
+    ) -> tuple[ModelReputation, ModelReputation]:
+        """Record a feedback event that touches *both* the coder and critic (roadmap #3).
+
+        When the critic has rejected a coder output ``k`` times in a row
+        (``verdict_rejected=True`` is passed from the k-th rejection), the
+        coder gets ``-1`` reputation *and* the critic that issued those
+        verdicts also gets ``-1`` (its own outputs are being flagged as
+        wrong). A non-rejection clears both streaks.
+
+        Returns the updated (coder_rep, critic_rep) pair. Best effort: a
+        missing critic reputation defaults to a fresh entry.
+        """
+        coder_rep = await self.get_reputation(coder_model)
+        critic_rep = await self.get_reputation(critic_model)
+        if verdict_rejected:
+            coder_rep.rejections += 1
+            coder_rep.consecutive_rejections += 1
+            critic_rep.rejections += 1                        # critic penalized too
+            critic_rep.critic_streak += 1
+            critic_rep.unreliable += 1
+        else:
+            coder_rep.approvals += 1
+            coder_rep.consecutive_rejections = 0
+            critic_rep.critic_streak = 0
+        coder_rep.updated_at = now_iso()
+        critic_rep.updated_at = now_iso()
+        assert self.kv is not None
+        await self.kv.put(reputation_key(coder_model), coder_rep.model_dump_json().encode())
+        await self.kv.put(reputation_key(critic_model), critic_rep.model_dump_json().encode())
+        return coder_rep, critic_rep
+
     async def list_reputation(self) -> list[ModelReputation]:
         """All recorded model reputations, alphabetical by model."""
         assert self.kv is not None

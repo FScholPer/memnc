@@ -1,0 +1,30 @@
+[
+  {
+    "id": "topic-bug-schema",
+    "origin": "memnc harness",
+    "claim": "topic.\b_missing_metric: raises AttributeError because the field is not declared on the model.",
+    "labelled": true,
+    "note": "Example raised by the topic/topic-bug case; a real AttributeError caught by the critic is a true positive."
+  },
+  {
+    "id": "sync-nc-dup",
+    "origin": "memnc harness",
+    "claim": "dedupe lists identical node ids but misses duplicate model names across nodes.",
+    "labelled": true,
+    "note": "Real dedupe defect observed in the sync-nc case."
+  },
+  {
+    "id": "sim-paper-vram",
+    "origin": "memnc harness",
+    "claim": "SimStore raises on missing vram field in the post-merge schema.",
+    "labelled": true,
+    "note": "Real missing-field defect from the sim-paper case."
+  },
+  {
+    "id": "topic-no-bug-comment",
+    "origin": "memnc harness",
+    "claim": "The comment-only edit is a defect that blocks the build.",
+    "labelled": false,
+    "note": "A false-positive sample: comment-only changes are not defect-level."
+  }
+]

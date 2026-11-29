@@ -69,6 +69,7 @@ from .schema import (
     new_id,
     reputation_key,
     should_propose_retirement,
+    should_separate_critic,
 )
 from .sim import SimStore, default_path
 from .synergy import (
@@ -1385,13 +1386,30 @@ class Worker:
                 and snapshot.critique is not None
                 and not snapshot.critique.question
             ):
-                # T7: record the verdict against the coder model (reputation)
-                # and raise a retirement proposal once the streak is long.
+                # T7 + roadmap #3: record the verdict against the coder model
+                # AND the critic model. When the critic rejects k times in a
+                # row (k = retire_threshold), both take a reputation hit;
+                # a consistently wrong critic is separated out of the role.
                 coder_model = self.settings.model_coder
+                critic_model = self.settings.model_critic
                 try:
-                    rep = await self.bus.record_reputation(coder_model, snapshot.critique.approved)
-                    if should_propose_retirement(rep, self.settings.retire_threshold):
-                        await self._propose_retirement(coder_model, rep)
+                    rejected = not snapshot.critique.approved
+                    coder_rep, critic_rep = await self.bus.record_critic_feedback(
+                        coder_model,
+                        critic_model,
+                        verdict_rejected=rejected,
+                    )
+                    # Coder: propose retirement once its rejection streak
+                    # reaches the threshold (T7).
+                    if rejected and should_propose_retirement(coder_rep, self.settings.retire_threshold):
+                        await self._propose_retirement(coder_model, coder_rep)
+                    # Critic (roadmap #3): a critic whose verdicts keep being
+                    # overturned is itself unreliable; separate it once its
+                    # streak reaches the threshold.
+                    if critic_rep.critic_streak >= self.settings.retire_threshold and should_separate_critic(
+                        critic_rep, self.settings.retire_threshold
+                    ):
+                        await self._propose_retirement(critic_model, critic_rep)
                 except Exception:  # noqa: BLE001 - reputation is best effort
                     log.warning("reputation recording failed", exc_info=True)
                 await self._acceptance_gate(snapshot)

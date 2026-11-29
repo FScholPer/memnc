@@ -273,11 +273,32 @@ class ModelReputation(BaseModel):
     consecutive_rejections: int = 0
     retired: bool = False
     updated_at: str = Field(default_factory=now_iso)
+    # Feedback loop (roadmap #3): when a verdict is rejected, both the coder
+    # model and *this* model (the critic that produced the verdict) get a
+    # penalty. ``unreliable`` counts how often a critic's verdicts were
+    # themselves judged wrong (e.g. rejected by a stronger judge / discuss
+    # disagree), and ``critic_streak`` is its current consecutive-fail run.
+    unreliable: int = 0
+    critic_streak: int = 0
+    # Last outcome applied for the adaptive budget (roadmap #1): the raw
+    # outcome name (success | timeout | step_limit) this model last observed.
+    critic_rejects: int = 0
 
 
 def should_propose_retirement(rep: ModelReputation, threshold: int) -> bool:
     """Pure T7 rule: is this model due for a retirement proposal?"""
     return threshold > 0 and rep.consecutive_rejections >= threshold and not rep.retired
+
+
+def should_separate_critic(rep: ModelReputation, threshold: int) -> bool:
+    """Roadmap #3: is a critic model due to be separated (replaced)?
+
+    A critic whose verdicts keep getting rejected (its own outputs are
+    judged wrong by an independent judge or the discuss panel) is not
+    helping; after ``threshold`` consecutive failed verdicts it should be
+    separated out of the critic role.
+    """
+    return threshold > 0 and rep.critic_streak >= threshold and not rep.retired
 
 
 def plan_model_request(

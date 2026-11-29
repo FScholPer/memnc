@@ -308,6 +308,14 @@ class Settings(BaseSettings):
     moe_hot_cache_models: list[str] = Field(default_factory=list)
     # T7: consecutive critic rejections before a retirement proposal is raised.
     retire_threshold: int = 3
+    # roadmap #2: larger model to escalate the planner to once the primary
+    # planner is unhealthy/retired. Bolt-74B-A9B (9B active params) -- the
+    # verified-in-VRAM escalation choice.
+    planner_escalation_model: str = "hf.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF:latest"
+    # roadmap #1: adaptive budgets. When enabled, planner_timeout_s and
+    # planner_max_tool_steps are the *initial* values only; the mesh learns
+    # the actual budget from outcome feedback and persists it.
+    adaptive_budgets: bool = True
 
     log_level: str = "INFO"
     # Bench checkers import model-written code. Off by default; a node that
