@@ -23,6 +23,11 @@ FAKE_SERVER = textwrap.dedent(
     import json, sys
     for line in sys.stdin:
         req = json.loads(line)
+        # MCP notifications (no "id") never get a response — mirror the real
+        # llauncher server. Replying to them leaks a stale frame that the next
+        # tools/call would read instead of its own response.
+        if "id" not in req:
+            continue
         if req.get("method") == "initialize":
             resp = {"jsonrpc": "2.0", "id": req["id"],
                     "result": {"serverInfo": {"name": "fake"}}}

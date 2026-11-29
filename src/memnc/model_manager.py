@@ -14,14 +14,17 @@ import asyncio
 import json
 import logging
 import signal
+import threading
 from typing import IO, Any
 
 from memnc.schema import (
     SUBJECT_HEALTH,
+    SUBJECT_MODEL_INTENT,
     Envelope,
     GpuHealth,
     Kind,
     ModelEntry,
+    ModelIntent,
     ModelIntentOp,
     NodeHealth,
 )
@@ -41,24 +44,53 @@ class LLauncherMCP:
         self._stdin = stdin
         self._stdout = stdout
         self._next_id = 0
+        # One blocking stdio stream is shared by the intent thread AND the
+        # health collector thread (both run via asyncio.to_thread). Interleaved
+        # write/readline would scramble request/response pairing; serialize.
+        self._lock = threading.Lock()
 
     def _request(self, method: str, params: dict[str, Any] | None = None) -> Any:
-        self._next_id += 1
-        req: dict[str, Any] = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
-        if params is not None:
-            req["params"] = params
-        self._stdin.write(json.dumps(req) + "\n")
-        self._stdin.flush()
-        line = self._stdout.readline()
-        if not line:
-            raise RuntimeError(f"llauncher MCP closed stream during {method}")
-        resp = json.loads(line)
-        if "error" in resp:
-            raise RuntimeError(f"llauncher MCP error: {resp['error']}")
-        return resp.get("result")
+        with self._lock:
+            self._next_id += 1
+            req: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "id": self._next_id,
+                "method": method,
+            }
+            if params is not None:
+                req["params"] = params
+            self._stdin.write(json.dumps(req) + "\n")
+            self._stdin.flush()
+            line = self._stdout.readline()
+            if not line:
+                raise RuntimeError(f"llauncher MCP closed stream during {method}")
+            resp = json.loads(line)
+            if "error" in resp:
+                raise RuntimeError(f"llauncher MCP error: {resp['error']}")
+            return resp.get("result")
 
     def initialize(self) -> dict[str, Any]:
-        return self._request("initialize", {"protocolVersion": "2024-11-05"})
+        # The llauncher mcp_server validates initialize strictly (ClientRequest
+        # pydantic): missing capabilities/clientInfo makes it reject the
+        # request and the client blocks on readline forever. Send the full
+        # legacy-2024-11-05 handshake.
+        result = self._request(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "memnc-model-manager", "version": "1.0"},
+            },
+        )
+        # The server refuses further requests until the client ack's the
+        # handshake with an `initialized` notification; without it the next
+        # readline() blocks forever.
+        self._stdin.write(
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            + "\n"
+        )
+        self._stdin.flush()
+        return result
 
     def call(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         """tools/call and unwrap the TextContent JSON payload."""
@@ -87,7 +119,7 @@ class ModelManager:
         self.node = node
         self.base_url = base_url.rstrip("/")
 
-    def collect_health(self, queue_depth: int = 0) -> NodeHealth:
+    def collect_health(self, queue_depth: int = 0, mcp: Any | None = None) -> NodeHealth:
         gpu = GpuHealth()
         try:
             cards = probe_gpus()
@@ -124,6 +156,24 @@ class ModelManager:
                 )
         except Exception:  # noqa: BLE001
             pass
+
+        # Union with llauncher-driven models: a model started via llauncher is
+        # a llama-server (never in Ollama /api/ps), so the health dict must
+        # also reflect list_models[state==running] or health never reports it
+        # loaded. Health must never crash the node — MCP errors are swallowed.
+        if mcp is not None:
+            try:
+                for entry in self._running_models(mcp):
+                    name = entry.get("identification", {}).get("name")
+                    if not name:
+                        continue
+                    existing = models.get(name)
+                    models[name] = ModelEntry(
+                        loaded=True,
+                        vram_mb=existing.vram_mb if existing else 0.0,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
 
         return NodeHealth(node=self.node, gpu=gpu, models=models, queue_depth=queue_depth)
 
@@ -232,10 +282,17 @@ class HealthPublisher:
     numbers (still published) and the loop only exits on the stop event.
     """
 
-    def __init__(self, manager: ModelManager, bus, interval_s: int = 5):
+    def __init__(
+        self,
+        manager: ModelManager,
+        bus,
+        interval_s: int = 5,
+        mcp: Any | None = None,
+    ):
         self.manager = manager
         self.bus = bus
         self.interval_s = interval_s
+        self.mcp = mcp
 
     def _envelope(self, health: NodeHealth) -> Envelope:
         task_id = f"health-{self.manager.node}"
@@ -250,7 +307,9 @@ class HealthPublisher:
     async def run(self, stop: asyncio.Event) -> None:
         log = logging.getLogger(__name__)
         while not stop.is_set():
-            health = await asyncio.to_thread(self.manager.collect_health)
+            health = await asyncio.to_thread(
+                self.manager.collect_health, queue_depth=0, mcp=self.mcp
+            )
             try:
                 await self.bus.publish_envelope(
                     SUBJECT_HEALTH.format(node=self.manager.node),
@@ -277,6 +336,62 @@ class HealthPublisher:
                 pass
 
 
+class IntentListener:
+    """T4/E9 T9.10: executes model intents requested by the mesh orchestrator.
+
+    Subscribes to ``mesh.model.intent`` (plain NATS core, no stream). Each
+    envelope carries a ``ModelIntent``; an empty ``node`` means every
+    matching model_manager may act, a non-empty node targets exactly that
+    one. The intent is run against the llauncher MCP and must never crash
+    the process — carrier errors become log noise only.
+    """
+
+    def __init__(
+        self,
+        manager: ModelManager,
+        mcp: Any,
+        bus,
+        node: str = "",
+    ):
+        self.manager = manager
+        self.mcp = mcp
+        self.bus = bus
+        self.node = node
+        self._sub = None
+
+    async def subscribe(self) -> None:
+        log = logging.getLogger(__name__)
+        try:
+            self._sub = await self.bus.nc.subscribe(
+                SUBJECT_MODEL_INTENT, cb=self._on_intent
+            )
+        except Exception:  # noqa: BLE001 - missing channel must not kill main
+            log.warning("intent listener unavailable: cannot subscribe")
+
+    @property
+    def subscribed(self) -> bool:
+        return self._sub is not None
+
+    async def _on_intent(self, msg) -> None:
+        log = logging.getLogger(__name__)
+        try:
+            envelope = Envelope.model_validate_json(msg.data)
+            payload = envelope.payload or {}
+            raw = payload.get("intent")
+            if not raw:
+                return
+            intent = ModelIntent.model_validate(raw)
+        except Exception:  # noqa: BLE001 - bad intent message must not crash
+            log.warning("ignoring unparseable model intent: %s", msg.subject)
+            return
+        if intent.node and intent.node != self.node:
+            return  # targeted at another manager
+        # MCP calls are blocking stdio round-trips; keep the event loop free.
+        await asyncio.to_thread(
+            self.manager.handle_intent, intent.op, intent.model, self.mcp
+        )
+
+
 def main() -> int:  # pragma: no cover - real process entry (T3)
     """model_manager process: NATS health loop until SIGINT/SIGTERM."""
     import asyncio
@@ -295,14 +410,46 @@ def main() -> int:  # pragma: no cover - real process entry (T3)
         manager = ModelManager(
             node=settings.node_name, base_url=settings.inference_base_url
         )
-        publisher = HealthPublisher(
-            manager=manager, bus=bus, interval_s=settings.health_interval_s
-        )
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        await publisher.run(stop)
+        # E9 T9.10: spin up the llauncher MCP so intents from the orchestrator
+        # (load/ensure/…) can be executed. Failsoft: a missing MCP binary or
+        # a subscribe error just logs — health keeps flowing.
+        import subprocess
+
+        mcp = None
+        listener = None
+        try:
+            proc = subprocess.Popen(  # noqa: S603
+                settings.mcp_argv(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            if proc.stdin is None or proc.stdout is None:
+                raise RuntimeError("MCP subprocess has no stdio pipes")
+            mcp = LLauncherMCP(proc.stdin, proc.stdout)
+            mcp.initialize()
+            listener = IntentListener(
+                manager=manager, mcp=mcp, bus=bus, node=settings.node_name
+            )
+            await listener.subscribe()
+        except Exception:  # noqa: BLE001 - MCP failure must not kill health
+            logging.getLogger(__name__).warning(
+                "intent MCP unavailable; model intents disabled"
+            )
+        publisher = HealthPublisher(
+            manager=manager, bus=bus, interval_s=settings.health_interval_s, mcp=mcp
+        )
+        try:
+            await publisher.run(stop)
+        finally:
+            if listener is not None and listener._sub is not None:
+                await listener._sub.unsubscribe()
+            if mcp is not None:
+                mcp.close()
         await bus.close()
 
     asyncio.run(_run())

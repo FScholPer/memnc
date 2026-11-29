@@ -72,6 +72,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
   "integration: requires a running NATS server (skipped when unavailable)",
+  "e2e: real full-stack lifecycle test over production NATS (needs NATS_PUBLISH=1)",
 ]
 
 [tool.ruff]
