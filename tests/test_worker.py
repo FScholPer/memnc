@@ -105,10 +105,14 @@ async def test_tool_results_from_previous_command_are_reexecuted(tmp_path):
     bus.snapshots["t1"] = TaskSnapshot(task_id="t1", trace_id="tr1", task="x")
 
     await worker._execute_tool(
-        Envelope(id="cmd1", task_id="t1", trace_id="tr1", kind="command"), "t", {}
+        Envelope(id="cmd1", task_id="t1", trace_id="tr1", kind="command", role="coder"),
+        "read_file",
+        {"path": "a"},
     )
     await worker._execute_tool(
-        Envelope(id="cmd2", task_id="t1", trace_id="tr1", kind="command"), "t", {}
+        Envelope(id="cmd2", task_id="t1", trace_id="tr1", kind="command", role="coder"),
+        "read_file",
+        {"path": "a"},
     )
     assert len(worker.tools.calls) == 2
 
