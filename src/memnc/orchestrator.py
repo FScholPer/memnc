@@ -1454,82 +1454,95 @@ class Orchestrator:
     async def _check_fanouts(self) -> None:
         """Aggregate fan-out parents whose subtasks have all gone terminal."""
         for snapshot in await self.bus.list_tasks():
-            if not self._owns(snapshot):
-                continue
-            if snapshot.state in TERMINAL_STATES or not snapshot.subtasks:
-                continue
-            states: list[TaskState] = []
-            for sub_id in snapshot.subtasks:
-                sub = await self.bus.get_snapshot(sub_id)
-                states.append(sub.state if sub is not None else TaskState.FAILED)
-            if not all(s in TERMINAL_STATES for s in states):
-                continue
-            if any(s in (TaskState.FAILED, TaskState.CANCELLED) for s in states):
-                reason = "fanout: a subtask failed or was cancelled"
-                snapshot.state = TaskState.FAILED
-                snapshot.error = reason
-                snapshot.record("task.failed", reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.failed", reason)
-                await self.bus.dead_letter(
-                    Envelope(
-                        task_id=snapshot.task_id,
-                        trace_id=snapshot.trace_id,
-                        kind=Kind.EVENT,
-                        node=self.settings.node_name,
-                        payload={"reason": reason, "task": snapshot.task},
-                    ),
-                    reason,
-                )
-                log.warning("fanout failed", extra={"task_id": snapshot.task_id})
-            else:
-                snapshot.state = TaskState.DONE
-                snapshot.record("task.done", "fanout complete")
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.done", "fanout complete")
-                log.info("fanout done", extra={"task_id": snapshot.task_id})
+            try:
+                await self._check_one_fanout(snapshot)
+            except Exception:  # noqa: BLE001 - one parent must not stop the others
+                log.exception("fanout aggregation failed", extra={"task_id": snapshot.task_id})
+
+    async def _check_one_fanout(self, snapshot: TaskSnapshot) -> None:
+        if not self._owns(snapshot):
+            return
+        if snapshot.state in TERMINAL_STATES or not snapshot.subtasks:
+            return
+        states: list[TaskState] = []
+        for sub_id in snapshot.subtasks:
+            sub = await self.bus.get_snapshot(sub_id)
+            states.append(sub.state if sub is not None else TaskState.FAILED)
+        if not all(s in TERMINAL_STATES for s in states):
+            return
+        if any(s in (TaskState.FAILED, TaskState.CANCELLED) for s in states):
+            reason = "fanout: a subtask failed or was cancelled"
+            snapshot.state = TaskState.FAILED
+            snapshot.error = reason
+            snapshot.record("task.failed", reason)
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.failed", reason)
+            await self.bus.dead_letter(
+                Envelope(
+                    task_id=snapshot.task_id,
+                    trace_id=snapshot.trace_id,
+                    kind=Kind.EVENT,
+                    node=self.settings.node_name,
+                    payload={"reason": reason, "task": snapshot.task},
+                ),
+                reason,
+            )
+            log.warning("fanout failed", extra={"task_id": snapshot.task_id})
+        else:
+            snapshot.state = TaskState.DONE
+            snapshot.record("task.done", "fanout complete")
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.done", "fanout complete")
+            log.info("fanout done", extra={"task_id": snapshot.task_id})
 
     # -- timers / recovery -------------------------------------------------
     async def _timeout_loop(self) -> None:
         while not self._stop.is_set():
             await asyncio.sleep(5)
-            try:
-                await self._reap_timeouts()
-                await self._reap_stale_claims()
-                await self._check_fanouts()
-                await self._dispatch_claimed()
-            except Exception:  # noqa: BLE001
-                log.exception("timeout reaper failed")
+            # Each pass is isolated: a failure in one must not skip the others.
+            for name, reaper in (
+                ("timeout reaper", self._reap_timeouts),
+                ("stale claim reaper", self._reap_stale_claims),
+                ("fanout aggregation", self._check_fanouts),
+                ("claim dispatch", self._dispatch_claimed),
+            ):
+                try:
+                    await reaper()
+                except Exception:  # noqa: BLE001
+                    log.exception("%s failed", name)
 
     async def _reap_timeouts(self) -> None:
         snapshots = await self.bus.list_tasks()
         now = time.time()
         for snapshot in snapshots:
-            if not self._owns(snapshot):
-                continue
-            if snapshot.state in TERMINAL_STATES:
-                continue
-            last = snapshot.last_action
-            if not last or "at_epoch" not in last:
-                continue
-            limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
-            if now - float(last["at_epoch"]) > limit:
-                log.warning(
-                    "step timed out",
-                    extra={
-                        "task_id": snapshot.task_id,
-                        "role": last.get("role"),
-                        "state": snapshot.state.value,
-                    },
-                )
-                await self._apply(
-                    snapshot,
-                    Event(
-                        "timeout",
-                        ok=False,
-                        reason=f"{last.get('role')} timed out after {int(limit)}s",
-                    ),
-                )
+            try:
+                if not self._owns(snapshot):
+                    continue
+                if snapshot.state in TERMINAL_STATES:
+                    continue
+                last = snapshot.last_action
+                if not last or "at_epoch" not in last:
+                    continue
+                limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
+                if now - float(last["at_epoch"]) > limit:
+                    log.warning(
+                        "step timed out",
+                        extra={
+                            "task_id": snapshot.task_id,
+                            "role": last.get("role"),
+                            "state": snapshot.state.value,
+                        },
+                    )
+                    await self._apply(
+                        snapshot,
+                        Event(
+                            "timeout",
+                            ok=False,
+                            reason=f"{last.get('role')} timed out after {int(limit)}s",
+                        ),
+                    )
+            except Exception:  # noqa: BLE001 - one bad snapshot must not stop the pass
+                log.exception("timeout reap failed", extra={"task_id": snapshot.task_id})
 
     async def _reap_stale_claims(self) -> None:
         """P5.1 lease by liveness: free CAS claims whose worker is gone.
@@ -1546,66 +1559,72 @@ class Orchestrator:
         """
         now = time.time()
         for snapshot in await self.bus.list_tasks():
-            if not self._owns(snapshot):
-                continue
-            if snapshot.state in TERMINAL_STATES or not snapshot.claimed_by:
-                continue
-            if snapshot.claimed_at_epoch > 0:
-                age = now - snapshot.claimed_at_epoch
-            else:
-                age = now_iso_age_s(snapshot.updated_at, now)
-            silence = self._agent_silence(snapshot.claimed_by, now)
-            dead = silence is not None and silence > self.settings.heartbeat_stale_s
-            if not dead and age <= self.settings.claim_ttl_s:
-                continue
-            reason = (
-                f"{snapshot.claimed_by} silent for {int(silence or 0)}s"
-                if dead
-                else f"claim from {snapshot.claimed_by} older than {int(age)}s"
-            )
-            reaped = await self.bus.release_claim(snapshot.task_id, reason)
-            if reaped is None:
-                continue
-            log.warning(
-                "stale claim reaped",
-                extra={
-                    "task_id": reaped.task_id,
-                    "claimed_by": snapshot.claimed_by,
-                    "age_s": int(age),
-                    "silence_s": None if silence is None else int(silence),
-                    "reaps": reaped.reaps,
-                    "reason": reason,
-                },
-            )
-            # One requeue announcement for anyone tailing the ledger, plus the
-            # event stream entry the FSM-side consumers already read. Both are
-            # notifications: if the stream does not cover the subject (older
-            # deployment, stream not migrated yet) the release must still
-            # stand and the other tasks in this pass must still be reaped.
             try:
-                await self.bus.publish_envelope(
-                    SUBJECT_REQUEUE.format(task_id=reaped.task_id),
-                    Envelope(
-                        task_id=reaped.task_id,
-                        trace_id=reaped.trace_id,
-                        kind=Kind.EVENT,
-                        node=self.settings.node_name,
-                        state=reaped.state,
-                        attempt=reaped.attempt,
-                        payload={
-                            "reason": reason,
-                            "role": reaped.next_role,
-                            "reaps": reaped.reaps,
-                            "reaped_from": snapshot.claimed_by,
-                        },
-                    ),
-                )
-                await self.bus.emit_event(reaped, "claim.reaped", reason)
-            except Exception as exc:  # noqa: BLE001 - notification only
-                log.warning(
-                    "requeue announcement failed",
-                    extra={"task_id": reaped.task_id, "error": str(exc)[:200]},
-                )
+                await self._reap_one_claim(snapshot, now)
+            except Exception:  # noqa: BLE001 - one bad claim must not stop the pass
+                log.exception("stale claim reap failed", extra={"task_id": snapshot.task_id})
+
+    async def _reap_one_claim(self, snapshot: TaskSnapshot, now: float) -> None:
+        if not self._owns(snapshot):
+            return
+        if snapshot.state in TERMINAL_STATES or not snapshot.claimed_by:
+            return
+        if snapshot.claimed_at_epoch > 0:
+            age = now - snapshot.claimed_at_epoch
+        else:
+            age = now_iso_age_s(snapshot.updated_at, now)
+        silence = self._agent_silence(snapshot.claimed_by, now)
+        dead = silence is not None and silence > self.settings.heartbeat_stale_s
+        if not dead and age <= self.settings.claim_ttl_s:
+            return
+        reason = (
+            f"{snapshot.claimed_by} silent for {int(silence or 0)}s"
+            if dead
+            else f"claim from {snapshot.claimed_by} older than {int(age)}s"
+        )
+        reaped = await self.bus.release_claim(snapshot.task_id, reason)
+        if reaped is None:
+            return
+        log.warning(
+            "stale claim reaped",
+            extra={
+                "task_id": reaped.task_id,
+                "claimed_by": snapshot.claimed_by,
+                "age_s": int(age),
+                "silence_s": None if silence is None else int(silence),
+                "reaps": reaped.reaps,
+                "reason": reason,
+            },
+        )
+        # One requeue announcement for anyone tailing the ledger, plus the
+        # event stream entry the FSM-side consumers already read. Both are
+        # notifications: if the stream does not cover the subject (older
+        # deployment, stream not migrated yet) the release must still
+        # stand and the other tasks in this pass must still be reaped.
+        try:
+            await self.bus.publish_envelope(
+                SUBJECT_REQUEUE.format(task_id=reaped.task_id),
+                Envelope(
+                    task_id=reaped.task_id,
+                    trace_id=reaped.trace_id,
+                    kind=Kind.EVENT,
+                    node=self.settings.node_name,
+                    state=reaped.state,
+                    attempt=reaped.attempt,
+                    payload={
+                        "reason": reason,
+                        "role": reaped.next_role,
+                        "reaps": reaped.reaps,
+                        "reaped_from": snapshot.claimed_by,
+                    },
+                ),
+            )
+            await self.bus.emit_event(reaped, "claim.reaped", reason)
+        except Exception as exc:  # noqa: BLE001 - notification only
+            log.warning(
+                "requeue announcement failed",
+                extra={"task_id": reaped.task_id, "error": str(exc)[:200]},
+            )
 
     async def _dispatch_claimed(self) -> None:
         """M11 referee: dispatch claimable tasks that have been CAS-claimed.
@@ -1614,26 +1633,29 @@ class Orchestrator:
         does not assign — it only validates a claim and starts the pipeline.
         """
         for snapshot in await self.bus.list_tasks():
-            if not self._owns(snapshot):
-                continue
-            if (
-                snapshot.state is TaskState.RECEIVED
-                and snapshot.claimable
-                and snapshot.claimed_by
-                and not snapshot.last_action
-                and not snapshot.next_role  # M14: worker-driven, not ours
-            ):
-                log.info(
-                    "claim accepted",
-                    extra={
-                        "task_id": snapshot.task_id,
-                        "claimed_by": snapshot.claimed_by,
-                    },
-                )
-                # M8: attribution is written by bus.try_claim at CAS win.
-                snapshot.record("task.claimed", snapshot.claimed_by)
-                await self.bus.put_snapshot(snapshot)
-                await self._apply(snapshot, Event("start"))
+            try:
+                if not self._owns(snapshot):
+                    continue
+                if (
+                    snapshot.state is TaskState.RECEIVED
+                    and snapshot.claimable
+                    and snapshot.claimed_by
+                    and not snapshot.last_action
+                    and not snapshot.next_role  # M14: worker-driven, not ours
+                ):
+                    log.info(
+                        "claim accepted",
+                        extra={
+                            "task_id": snapshot.task_id,
+                            "claimed_by": snapshot.claimed_by,
+                        },
+                    )
+                    # M8: attribution is written by bus.try_claim at CAS win.
+                    snapshot.record("task.claimed", snapshot.claimed_by)
+                    await self.bus.put_snapshot(snapshot)
+                    await self._apply(snapshot, Event("start"))
+            except Exception:  # noqa: BLE001 - one bad claim must not stop the pass
+                log.exception("claim dispatch failed", extra={"task_id": snapshot.task_id})
 
     async def _recover(self) -> None:
         for snapshot in await self.bus.list_tasks():
