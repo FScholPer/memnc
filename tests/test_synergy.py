@@ -7,6 +7,7 @@ from memnc.synergy import (
     compute_server_success,
     compute_synergy_metrics,
     format_synergy,
+    last_server_seen_at,
     should_withdraw,
 )
 
@@ -253,3 +254,42 @@ def test_telegram_synergy_empty() -> None:
     obs.bot = _FakeBot()  # type: ignore[attr-defined]
     asyncio.run(TelegramObserver.handle_command(obs, "chat1", "/synergy 5"))  # type: ignore[attr-defined]
     assert "no model pairs observed yet" in obs.bot.sent[0][1]  # type: ignore[attr-defined]
+
+
+def _obs_at(task_id, outcome, route, observed_at):
+    return TaskObservation(
+        task_id=task_id, trace_id=task_id, task="t", outcome=outcome,
+        route=route, observed_at=observed_at,
+    )
+
+
+def test_server_success_window_uses_newest_observations() -> None:
+    old_fail = _obs_at("t1", "failed", ROUTE_MIXED, "2026-11-01T00:00:00Z")
+    new_ok = [
+        _obs_at("t2", "done", ROUTE_MIXED, "2026-11-20T00:00:00Z"),
+        _obs_at("t3", "done", ROUTE_MIXED, "2026-11-21T00:00:00Z"),
+    ]
+    stats = compute_server_success([old_fail, *new_ok], window=2)
+    assert stats["node-b-coder:llama3.2:3b"] == {"total": 2, "successes": 2, "success_ratio": 1.0}
+
+
+def test_last_server_seen_at_is_the_newest_match() -> None:
+    obs = [
+        _obs_at("t1", "done", ROUTE_MIXED, "2026-11-01T00:00:00Z"),
+        _obs_at("t2", "done", {"planner": "other:model"}, "2026-11-30T00:00:00Z"),
+        _obs_at("t3", "done", ROUTE_MIXED, "2026-11-10T00:00:00Z"),
+    ]
+    assert last_server_seen_at(obs, "node-b-coder:llama3.2:3b") == "2026-11-10T00:00:00Z"
+    assert last_server_seen_at(obs, "missing:model") is None
+
+
+def test_stale_evidence_does_not_withdraw_within_cooldown_window() -> None:
+    from datetime import UTC, datetime
+
+    stats = {"n:m": {"total": 5, "successes": 0, "success_ratio": 0.0}}
+    now = datetime(2026, 11, 30, tzinfo=UTC)
+    fresh = "2026-11-30T00:00:00Z"
+    stale = "2026-11-01T00:00:00Z"
+    assert should_withdraw(stats, "n:m", last_seen_at=fresh, cooldown_s=3600, now=now)
+    assert not should_withdraw(stats, "n:m", last_seen_at=stale, cooldown_s=3600, now=now)
+    assert should_withdraw(stats, "n:m")  # no cooldown: unchanged behaviour
