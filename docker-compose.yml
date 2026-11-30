@@ -149,8 +149,8 @@ services:
       NATS_CLUSTER_ROUTES: ${NATS_CLUSTER_ROUTES:-}
       NATS_CLUSTER_NAME: ${NATS_CLUSTER_NAME:-memnc}
     ports:
-      - "4222:4222"
-      - "6222:6222"            # cluster routes (topology: mesh)
+      - "${NATS_BIND:-127.0.0.1}:4222:4222"  # clients: loopback unless NATS_BIND is set
+      - "${NATS_BIND:-127.0.0.1}:6222:6222"  # cluster routes (topology: mesh)
       - "127.0.0.1:8222:8222"  # monitoring: loopback only, no auth on :8222
     volumes:
       - nats-data:/data
