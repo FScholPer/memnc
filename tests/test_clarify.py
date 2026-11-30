@@ -251,7 +251,7 @@ def test_orchestrator_routes_consult_results_to_clarify():
 # --- worker consult run --------------------------------------------------
 
 
-def test_worker_run_consult_uses_peer_prompt_and_parses_json():
+def test_worker_run_consult_uses_peer_prompt_and_parses_json(monkeypatch):
     from memnc.worker import Worker
 
     bus = FakeBus()
@@ -267,7 +267,7 @@ def test_worker_run_consult_uses_peer_prompt_and_parses_json():
 
     import memnc.worker as worker_mod
 
-    worker_mod.run_agent = fake_run_agent  # type: ignore[assignment]
+    monkeypatch.setattr(worker_mod, "run_agent", fake_run_agent)
 
     envelope = Envelope(
         id="env-1",
@@ -292,7 +292,7 @@ def test_worker_run_consult_uses_peer_prompt_and_parses_json():
     assert captured["messages"][0]["role"] == "system"
 
 
-def test_worker_run_consult_invalid_json_is_declined():
+def test_worker_run_consult_invalid_json_is_declined(monkeypatch):
     from memnc.worker import Worker
 
     bus = FakeBus()
@@ -303,7 +303,7 @@ def test_worker_run_consult_invalid_json_is_declined():
 
     import memnc.worker as worker_mod
 
-    worker_mod.run_agent = fake_run_agent  # type: ignore[assignment]
+    monkeypatch.setattr(worker_mod, "run_agent", fake_run_agent)
 
     result = asyncio.run(
         worker._run_consult(
