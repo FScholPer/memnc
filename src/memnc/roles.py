@@ -240,3 +240,27 @@ def build_consult_user_prompt(role: Role, payload: dict[str, Any]) -> str:
         parts.append(f"Your {role.value} output on this task:\n" + json.dumps(own))
     parts.append("Reply with ONLY the JSON object described in your instructions.")
     return "\n\n".join(parts)
+
+
+# Tool scope per role (AGENTS.md: tool scope is per role, not per worker).
+# Deny by default: a tool not listed for a role is refused, both in the list
+# offered to the model and at dispatch. A new MCP tool must be added here on
+# purpose. mesh_submit is built in and bounded by max_submit_depth.
+READ_ONLY_TOOLS = frozenset(
+    {"read_file", "list_dir", "search_text", "run_status", "gpu_status", "inference_status", "daemon_status"}
+)
+WRITE_TOOLS = frozenset({"write_file", "run_shell"})
+ROLE_TOOLS: dict[Role, frozenset[str]] = {
+    Role.PLANNER: READ_ONLY_TOOLS,
+    Role.CRITIC: READ_ONLY_TOOLS,
+    Role.CODER: READ_ONLY_TOOLS | WRITE_TOOLS,
+}
+BUILTIN_TOOLS = frozenset({"mesh_submit"})
+
+
+def tool_allowed(role: Role | None, name: str) -> bool:
+    """True when ``role`` may use the tool ``name``. ``None`` gets read-only tools."""
+    if name in BUILTIN_TOOLS:
+        return True
+    allowed = READ_ONLY_TOOLS if role is None else ROLE_TOOLS.get(role, READ_ONLY_TOOLS)
+    return name in allowed

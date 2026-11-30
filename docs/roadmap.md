@@ -18,7 +18,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 - `SUBMITTED` planned · `WORKING` in progress · `COMPLETED` done and verified
 - `CANCELED` dropped · `DEFERRED` kept, not scheduled (no A2A equivalent)
 
-### P0 — now (10)
+### P0 — now (11)
 
 | ID | Task | State |
 |---|---|---|
@@ -32,6 +32,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.6 | Experience store writes hold an advisory lock per load-modify-save | WORKING |
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
+| T11.28 | Per-role tool scope: planner and critic get read-only tools, coder keeps write and shel... | WORKING |
 
 ### P1 — next (21)
 
@@ -133,7 +134,7 @@ T7.2, T10.5
 | [E8](#e8-operator-surfaces) | Operator surfaces | T8.1–T8.8 | 1 |
 | [E9](#e9-fleet-and-model-serving) | Fleet and model serving | T9.1–T9.11 | 7 |
 | [E10](#e10-distribution-and-docs) | Distribution and docs | T10.1–T10.7 | 1 |
-| [E11](#e11-security-and-trust) | Security and trust, and standards alignment (release review, plan §21) | T11.1–T11.27 | 22 |
+| [E11](#e11-security-and-trust) | Security and trust, and standards alignment (release review, plan §21) | T11.1–T11.28 | 23 |
 
 **Log** — live in `docs/log/roadmap-log.md` (split out 2026-11-28; the plan
 references its section numbers, e.g. `§19.2`, `§14.15.10`). The pre-split
@@ -340,6 +341,7 @@ covered by CI, **not yet run on the live two-node mesh**.
 | T11.25 | Workload identity: short-lived, attestable SPIFFE-compatible identities issued at enrollment. NATS credentials stay NKey-based. Replaces the "no CA" rule (plan §21.1 rule 3, D4, D7) | ☐ | **P1**, standard. Enrollment stays one command |
 | T11.26 | Cross-vendor agent handoff through an A2A v1.0 gateway at the edge. A2A is hosted by the Agentic AI Foundation, which AWS, Google, Microsoft, OpenAI and Anthropic belong to. MCP stays the tool surface (plan D6, D7) | ☐ | **P1**, standard; after the P0 live checks |
 | T11.27 | Observability follows the OpenTelemetry GenAI semantic conventions (agent spans, token and cost metrics). Adopted by Google Cloud, AWS, Azure and Datadog. Telemetry is logs and monitoring tools today | ☐ | **P1**, standard (CNCF; plan D7) |
+| T11.28 | Per-role tool scope: planner and critic get read-only tools, coder keeps write and shell. Enforced in the list offered to the model and at dispatch (AGENTS.md: tool scope is per role) | 🟡 | **P0** · review finding; PR on fix/per-role-tool-scope, CI is the test evidence |
 | T11.23 | Pheromone slug migration: entries keyed before the `_SLUG_BAD` change are orphaned (review F11) | ☐ | **P2** · needs an owner decision: re-key, or drop the old bucket on upgrade |
 
 **Exit criteria:** every 🟡 row above has a live check recorded in

@@ -38,6 +38,7 @@ from .roles import (
     SYSTEM_PROMPTS,
     build_consult_user_prompt,
     build_user_prompt,
+    tool_allowed,
 )
 from .scheduling import fit, placement_for, rest_split
 from .schema import (
@@ -857,11 +858,7 @@ class Worker:
         if role is Role.CODER and harness_name != "inproc":
             return await self._run_harness(envelope, role, model, harness_name)
         self._written_files = {}
-        tools = (
-            list(self.tools.schemas)
-            if self.tools is not None and getattr(self.tools, "available", False)
-            else []
-        )
+        tools = self._role_tools(role)
         # M11: agents as submitters — every role may throw sub-tasks back
         # into the mesh (bounded by max_submit_depth in the orchestrator).
         tools.append(MESH_SUBMIT_TOOL)
@@ -970,11 +967,7 @@ class Worker:
         if harness_name == "discuss":
             # DiscussHarness (14.14 item 4): debate the plan among models,
             # then execute the winner through the same in-proc tool loop.
-            tools = (
-                list(self.tools.schemas)
-                if self.tools is not None and getattr(self.tools, "available", False)
-                else []
-            )
+            tools = self._role_tools(role)
             tools.append(MESH_SUBMIT_TOOL)
 
             async def _execute(name: str, arguments: dict) -> str:
@@ -1066,7 +1059,21 @@ class Worker:
             log.warning("SIM digest unavailable: %s", exc, exc_info=True)
             return ""
 
+    def _role_tools(self, role: Role) -> list[dict]:
+        """MCP tool schemas this role may see (per-role scope, roles.ROLE_TOOLS)."""
+        if self.tools is None or not getattr(self.tools, "available", False):
+            return []
+        return [s for s in self.tools.schemas if tool_allowed(role, s["function"]["name"])]
+
     async def _execute_tool(self, envelope: Envelope, name: str, arguments: dict) -> str:
+        if not tool_allowed(envelope.role, name):
+            log.warning(
+                "tool refused for role",
+                extra={"task_id": envelope.task_id, "tool": name, "role": str(envelope.role)},
+            )
+            return json.dumps(
+                {"ok": False, "error": f"tool {name!r} is not allowed for role {envelope.role or 'unknown'}"}
+            )
         # M11: mesh_submit is a built-in (no MCP needed) — intercept first.
         if name == "mesh_submit":
             return await self._mesh_submit(envelope, arguments)
