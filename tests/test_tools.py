@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -51,6 +52,18 @@ async def test_shell_timeout_is_killed(tmp_path):
     result = json.loads(await run_shell(tmp_path, "sleep 5", timeout_s=1, allow_shell=True))
     assert result["timed_out"] is True
     assert result["ok"] is False
+
+
+@pytest.mark.asyncio
+async def test_shell_returns_when_a_background_child_holds_stdout(tmp_path):
+    result = json.loads(
+        await asyncio.wait_for(
+            run_shell(tmp_path, "sleep 30 & echo started", timeout_s=20, allow_shell=True),
+            timeout=10,
+        )
+    )
+    assert result["ok"] is True
+    assert result["stdout"] == "started\n"
 
 
 @pytest.mark.asyncio

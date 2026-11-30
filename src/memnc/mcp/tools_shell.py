@@ -15,6 +15,45 @@ from ..fsutil import PathEscapeError, safe_path
 log = logging.getLogger(__name__)
 
 _ENV_KEYS = ("PATH", "HOME", "LANG", "TERM", "TMPDIR")
+_READER_GRACE_S = 2
+
+
+async def _wait_for_exit(process) -> None:
+    """Return when the shell exits. Process.wait() also waits for the pipes to
+    close, and a background child can keep them open after the shell is gone."""
+    while process.returncode is None:
+        await asyncio.sleep(0.05)
+
+
+class _Capture:
+    """Bounded incremental reader: keeps at most ``limit`` bytes of a stream.
+
+    Output read so far stays on the object, so a reader cancelled while a
+    stray child still holds the pipe keeps its partial output.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        self.chunks: list[bytes] = []
+        self.kept = 0
+        self.truncated = False
+
+    async def read(self, stream) -> None:
+        while True:
+            chunk = await stream.read(65536)
+            if not chunk:
+                break
+            room = max(self.limit - self.kept, 0)
+            piece = chunk[:room]
+            self.chunks.append(piece)
+            self.kept += len(piece)
+            if len(chunk) > room:
+                self.truncated = True
+            # keep draining to EOF, discarding beyond the cap
+
+    @property
+    def data(self) -> bytes:
+        return b"".join(self.chunks)
 
 
 def minimal_env(extra: tuple[str, ...] | list[str] = ()) -> dict[str, str]:
@@ -69,41 +108,29 @@ async def run_shell(
             except ProcessLookupError:
                 pass
 
-        # Bounded incremental reads: never buffer unbounded process output.
-        async def _read_stream(stream, limit) -> tuple[bytes, bool]:
-            chunks: list[bytes] = []
-            kept = 0
-            truncated = False
-            while True:
-                chunk = await stream.read(65536)
-                if not chunk:
-                    break
-                room = max(limit - kept, 0)
-                piece = chunk[:room]
-                chunks.append(piece)
-                kept += len(piece)
-                if len(chunk) > room:
-                    truncated = True
-                # keep draining to EOF, discarding beyond the cap
-            return b"".join(chunks), truncated
-
-        stdout_task = asyncio.ensure_future(_read_stream(process.stdout, max_output_bytes))
-        stderr_task = asyncio.ensure_future(_read_stream(process.stderr, max_output_bytes))
+        stdout_cap = _Capture(max_output_bytes)
+        stderr_cap = _Capture(max_output_bytes)
+        readers = asyncio.gather(stdout_cap.read(process.stdout), stderr_cap.read(process.stderr))
         timed_out = False
         try:
-            await asyncio.wait_for(process.wait(), timeout=timeout)
+            await asyncio.wait_for(_wait_for_exit(process), timeout=timeout)
         except TimeoutError:
             timed_out = True
         finally:
-            # kill+reap on timeout AND on task cancellation (zombie prevention)
-            if process.returncode is None:
-                _kill()
-                try:
-                    await process.wait()
-                except Exception:  # noqa: BLE001
-                    pass
-        stdout, out_truncated = await stdout_task
-        stderr, err_truncated = await stderr_task
+            # kill on timeout AND on task cancellation, and always after the
+            # shell exits: a background child may still hold the pipes open.
+            _kill()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=_READER_GRACE_S)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            await asyncio.wait_for(readers, timeout=_READER_GRACE_S)
+        except TimeoutError:
+            # a process that left the group still holds the pipe: keep what was read
+            pass
+        stdout, out_truncated = stdout_cap.data, stdout_cap.truncated
+        stderr, err_truncated = stderr_cap.data, stderr_cap.truncated
 
         duration_ms = int((time.monotonic() - started) * 1000)
         log.info(
