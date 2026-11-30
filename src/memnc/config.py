@@ -346,7 +346,9 @@ class Settings(BaseSettings):
     # routing is unchanged until a node opts in.
     capacity_routing: bool = False
 
-    log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = "INFO"
+    log_level: Literal[
+        "CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "NOTSET"
+    ] = "INFO"
     # Bench checkers import model-written code. Off by default; a node that
     # runs bench with untrusted output turns this on to run each checker in a
     # child process with a minimal environment and a wall-clock limit.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import get_args
 
 import pytest
@@ -69,11 +70,10 @@ def test_default_claim_ttl_satisfies_the_invariant():
     assert settings.claim_ttl_s > settings.critic_timeout_s + settings.orchestrator_grace_s
 
 
-def test_log_level_literal_is_the_standard_set():
-    assert set(get_args(Settings.model_fields["log_level"].annotation)) == {
-        "CRITICAL",
-        "ERROR",
-        "WARNING",
-        "INFO",
-        "DEBUG",
-    }
+def test_log_level_accepts_the_stdlib_names_including_aliases():
+    # WARN and FATAL were accepted by setup_logging before the Literal existed.
+    for name in ("WARN", "FATAL", "NOTSET"):
+        assert Settings(log_level=name).log_level == name
+    assert set(get_args(Settings.model_fields["log_level"].annotation)) == set(
+        logging.getLevelNamesMapping()
+    )
