@@ -217,9 +217,8 @@ class NodeInfo(BaseModel):
             vram_gb=self.vram_gb or other.vram_gb,
             # Live VRAM state must not be lost or inflated by the merge:
             # free = min of the two probes, total = max, models = union.
-            vram_free_mb=min(
-                v for v in (self.vram_free_mb, other.vram_free_mb) if v > 0
-            ) if (self.vram_free_mb > 0 and other.vram_free_mb > 0)
+            vram_free_mb=min(v for v in (self.vram_free_mb, other.vram_free_mb) if v > 0)
+            if (self.vram_free_mb > 0 and other.vram_free_mb > 0)
             else max(self.vram_free_mb, other.vram_free_mb),
             vram_total_mb=max(self.vram_total_mb, other.vram_total_mb),
             loaded_models=sorted(set(self.loaded_models) | set(other.loaded_models)),
@@ -782,6 +781,9 @@ class TaskSnapshot(BaseModel):
     # model_override so a rotated coder does not leak into the next planner
     # hop; a human retry intent keeps winning (rotation never overwrites it).
     model_overrides: dict[str, str] = Field(default_factory=dict)
+    # T6.8: roles whose model_overrides entry was chosen by capacity routing
+    # (not by a human or a rotation). A failure on such an entry may rotate it.
+    selected_roles: list[str] = Field(default_factory=list)
     # 14.15.10 selection consumption: strategy edge the orchestrator picked
     # for this task from the pheromone field ("" = default chain head).
     routing_edge: str = ""

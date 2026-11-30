@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import time
 from datetime import datetime
 from pathlib import Path
@@ -74,6 +75,11 @@ def now_iso_age_s(ts: str, now: float) -> float:
 # M8: live router cadence + subject for published rankings.
 ROUTER_INTERVAL = 10.0
 ROUTER_SUBJECT = "mesh.router.scores"
+
+
+def _route_rng() -> random.Random:
+    """T6.8: a fresh rng per routing decision; tests replace it to pin the draw."""
+    return random.Random()
 
 
 # --- T5: planner allocation over the health twin -----------------------------
@@ -904,6 +910,11 @@ class Orchestrator:
             return
         candidates.sort(key=lambda m: rep[m].approvals if m in rep else 0, reverse=True)
         pick = candidates[0]
+        if self.settings.capacity_routing:
+            try:
+                pick = await self._capacity_model(role, exclude=failed) or pick
+            except Exception:  # noqa: BLE001 - the suggestion stays advisory
+                log.debug("capacity suggestion failed", exc_info=True)
         snapshot.record("model.suggest", f"{role}: {pick} ({kind})")
         log.info(
             "model suggestion recorded",
@@ -935,7 +946,12 @@ class Orchestrator:
         if kind not in MODEL_LEVEL_KINDS:
             return
         existing = snapshot.model_overrides.get(role.value) or snapshot.model_override
-        if existing:
+        selected = (
+            self.settings.capacity_routing
+            and role.value in snapshot.selected_roles
+            and not snapshot.model_override
+        )
+        if existing and not selected:
             return  # a human/intent override wins; never second-guess it
         failed = payload.model or (snapshot.route.get(role.value, "").split(":")[-1] or "")
         try:
@@ -955,8 +971,22 @@ class Orchestrator:
                 f"no alternative for {role.value} (was {failed or 'unknown'}, {kind})",
             )
             return
-        pick = candidates[0]
+        pick: str | None = candidates[0]
+        if self.settings.capacity_routing:
+            try:
+                pick = await self._capacity_model(role.value, exclude=failed)
+            except Exception:  # noqa: BLE001 - rotation is best effort
+                log.debug("capacity rotation failed", exc_info=True)
+                pick = None
+        if pick is None:
+            snapshot.record(
+                "model.rotate",
+                f"no alternative for {role.value} (was {failed or 'unknown'}, {kind})",
+            )
+            return
         snapshot.model_overrides[role.value] = pick
+        if role.value in snapshot.selected_roles:
+            snapshot.selected_roles.remove(role.value)
         snapshot.record(
             "model.rotate",
             f"{role.value}: {failed or 'unknown'} -> {pick} ({kind})",
@@ -966,6 +996,66 @@ class Orchestrator:
             kind,
             extra={"task_id": snapshot.task_id, "role": role.value, "from": failed, "to": pick},
         )
+
+    # -- T6.8: capacity-driven model choice ----------------------------------
+    async def _capacity_model(
+        self, role: str, *, exclude: str = "", proven_only: bool = False
+    ) -> str | None:
+        """Model name picked by capacity.choose_route over the role's routes.
+
+        Routes are the models a healthy (not paused) node advertises for the
+        role, minus the excluded model and retired models. With proven_only,
+        a pick is made only when some route is already proven or degraded.
+        Raises on bus errors; callers keep their default then.
+        """
+        nodes = await self.bus.list_nodes()
+        retired = {rep.model for rep in await self.bus.list_reputation() if rep.retired}
+        routes: list[str] = []
+        for node in nodes:
+            if node.paused or role not in node.roles:
+                continue
+            for model in node.models:
+                route = f"{node.node_id}:{model}"
+                if model != exclude and model not in retired and route not in routes:
+                    routes.append(route)
+        if not routes:
+            return None
+        profiles = {p.route: p for p in await self.bus.list_capacity()}
+        now = time.time()
+        if proven_only:
+            weighted = [
+                r
+                for r in routes
+                if r in profiles and capacity.in_roster(capacity.current(profiles[r], now))
+            ]
+            if not weighted:
+                return None
+        route = capacity.choose_route(profiles, routes, now, _route_rng())
+        return route.partition(":")[2] if route else None
+
+    async def _select_model(self, snapshot: TaskSnapshot, role: Role) -> None:
+        """T6.8: stamp a capacity-chosen model for the role before dispatch.
+
+        Skipped when something already pins the role (a human override, a
+        rotation or an earlier selection) or the task requires a model. Only a
+        proven or degraded route leads: until one exists the role keeps its
+        default model, and candidates still reach traffic through the probation
+        share of choose_route.
+        """
+        if snapshot.model_override or snapshot.model_overrides.get(role.value):
+            return
+        if snapshot.needs is not None and snapshot.needs.model:
+            return
+        try:
+            model = await self._capacity_model(role.value, proven_only=True)
+        except Exception:  # noqa: BLE001 - selection is best effort
+            log.debug("capacity selection failed for %s", role.value, exc_info=True)
+            return
+        if model is None:
+            return
+        snapshot.model_overrides[role.value] = model
+        snapshot.selected_roles.append(role.value)
+        snapshot.record("model.select", f"{role.value}: {model} (capacity)")
 
     async def _apply(self, snapshot: TaskSnapshot, event: Event) -> None:
         result = transition(
@@ -1219,6 +1309,8 @@ class Orchestrator:
 
     async def _dispatch(self, snapshot: TaskSnapshot, role: Role) -> None:
         timeout_s = self.settings.timeout_for(role)
+        if self.settings.capacity_routing:
+            await self._select_model(snapshot, role)
         # T7: best-effort planner allocation — claim a node for the role
         # model via mesh.alloc.request and stamp it into the command.
         alloc: dict | None = None
