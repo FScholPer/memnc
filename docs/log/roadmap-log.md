@@ -3331,3 +3331,68 @@ with 20 passes needs 40 failures before it drops below 0.3. Wiring into the rost
 
 **Open:** `agent.run_agent`, the worker run path, `orchestrator._on_control`, and the live check of
 NATS binding.
+
+## 26. Review findings, benchmark state and T6.8 status (2026-11-30)
+
+**Why the models do not discuss (read-only analysis).**
+1. The protocol is a one-way verdict. The critic returns `approved`, `issues` and `summary`
+   (`schema.py`). The coder has no field to contest an issue. On REVISE the coder gets the critique
+   as one instruction (`roles.py`, `worker.py`). The critic keeps no memory of its earlier objections.
+2. Deterministic gates overrule the critic. When the verify gate passes, it sets `approved = True`
+   and clears `issues` (`worker.py`, around the verify-gate block). Most rejections never reach the
+   coder. The log records "2 revisions over 40 live tasks". No approval rate is recorded anywhere.
+3. The critic is weaker and under-tooled. The default critic model is `llama3.1:8b`
+   (`config.py`). The critic prompt tells it to run commands it has no tool for (`roles.py`).
+4. Debate exists but is off the default path. The discuss harness runs its executor on the original
+   prompt, not on the winning proposal (`harnesses/discuss.py`, around line 145). Clarify consults
+   are one round with one answer per peer.
+5. The benchmark comparison is confounded. Arm B's critic is the coder model, and arm C's critic is
+   the critic model. In the run recorded below, B used the Qwen coder and C used the 31B Gemma model,
+   not the 8B default. A B-versus-C result therefore mixes judge and design.
+Cheapest checks, not yet run: count raw critic rejections against final outcomes in the live task
+records (`meshctl trace` on the hub; no live records exist on the development machine), and rerun
+arm C with the same judge as arm B.
+
+**Flexibility audit (scores 1 locked to 5 pluggable).** Solo answer without NATS 2; models 4;
+inference engines 3; resources 2; harness 4; learning 2; sim 3; configuration, plugins and Docker 3.
+Findings:
+- The full pipeline needs the concrete NATS `Bus` class. A solo path exists only in the harness probe
+  and in `BenchEngine`.
+- The provider setting allows only `ollama` and `openai`, so the `llauncher` branch is unreachable
+  from configuration.
+- VRAM fit fails closed on nodes with no probe. The live allocation call passes no size, so the
+  reservation branch never runs. Open: T1.6.
+- `planner_escalation_model`, `adaptive_budgets`, and the compose keys `PLANNER_INFERENCE_BASE_URL`
+  and `CRITIC_INFERENCE_BASE_URL` are read by no code.
+- `result.model` stamped the default model even when an override ran. Fixed in `4fb15df`.
+
+**Robustness review and hardening.** Findings and the hardening commits `1ff8543` to `a63ac2a`:
+- Reaper isolation: one failing task no longer stops the other tasks or passes (`1ff8543`).
+- Stale reaper writes: the reaper re-reads a task and skips it if it changed (`a6769fa`).
+  A small non-atomic window remains. `put_snapshot` itself has no compare-and-swap; 31 callers use it.
+- Shell tool: an orphaned child can no longer hang a call. The process group is killed after each
+  command (`0018af9`). Behaviour change: a daemon started through the shell tool now stops when the
+  call ends. Owner decision.
+- Test isolation: `tests/conftest.py` pins the node name, clears mesh environment variables and
+  ignores `.env` (`0992599`). The `/proc` test is skipped on macOS, so reconnect after server death
+  is only covered on Linux.
+- Configuration: invalid replica counts, poll intervals, ratios, log levels and harness names now
+  fail at start-up, and the claim TTL invariant is enforced (`7ac365c`, `a63ac2a`). The shipped
+  defaults pass.
+- Clarify rounds lost to a restart are finished by a sweep (`644bbe4`).
+- Systemctl unit names are validated (`38451be`).
+Open: `bus.py`, `cli.py`, `worker.py` and `orchestrator.py` are large modules. The shipped ruff
+configuration checks lint only, not formatting. Modules with no runtime importer: `critic_eval`,
+`model_transport`, `adaptive`, `shared_experience_store`, `bench/dpo`, `bench/verifier`, `roster`.
+
+**Benchmark state (T3.8).** Paused at 32 of 120 runs. Only arm A ran, on the hard tier: 31 of 32
+passed. Five of seven tasks passed every repetition, so the tier is near ceiling. Arms B and C have
+not run. A rerun with one judge model and harder tasks is T3.11 (P0). The saved runs can be resumed
+by run id.
+
+**T6.8 (capacity-driven model choice).** Steps 1 to 4 are on the branch: profile persistence
+(`d63dee3`), outcome recording behind `capacity_routing` (`e6b90c5`), `choose_route` (`da4d383`),
+dispatch and rotation (`1dc6b83`). Recording ignores clarifying questions (`18b99a1`). Step 5,
+per-route step and timeout budgets, is not built. No live two-node run has been done.
+
+**Test baseline.** 1155 passed, 1 skipped, 0 failed, ruff clean on `src` and `tests`.
