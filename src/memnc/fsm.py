@@ -6,6 +6,7 @@ the current state plus an event, which makes the workflow trivially testable.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -59,8 +60,6 @@ class Action:
     reason: str = ""
 
 
-
-
 def done_block_reason(snapshot: Any) -> str:
     """15.4.5: reason a DONE transition must be refused, or "" if allowed.
 
@@ -102,6 +101,183 @@ def _retry_or_fail(
     )
 
 
+_FAILURE_EVENTS = ("result", "failure", "timeout")
+
+
+@dataclass(frozen=True)
+class _Limits:
+    attempt: int
+    revisions: int
+    max_attempts: int
+    max_revisions: int
+    self_assign: bool
+    gate: str
+
+
+Handler = Callable[[Event, _Limits], Transition | None]
+
+
+def _ask(state: TaskState, event: Event) -> Transition:
+    # An agent asked a clarifying question: park in WAIT_INPUT until a human
+    # answers (Event("answer")), regardless of the current pipeline stage.
+    if state is TaskState.WAIT_INPUT:
+        return Transition(state)
+    return Transition(
+        TaskState.WAIT_INPUT,
+        (Action("ask", role=event.role, reason=event.reason),),
+        attempt_reset=True,
+    )
+
+
+def _wait_input(event: Event, lim: _Limits) -> Transition | None:
+    if event.type != "answer":
+        return None
+    role = event.role or Role.PLANNER
+    return Transition(ROLE_STATE[role], (Action("dispatch", role),), attempt_reset=True)
+
+
+def _received(event: Event, lim: _Limits) -> Transition | None:
+    if event.type != "start":
+        return None
+    return Transition(TaskState.PLANNING, (Action("dispatch", Role.PLANNER),))
+
+
+def _planning(event: Event, lim: _Limits) -> Transition | None:
+    if event.type == "result" and event.ok:
+        if lim.self_assign:
+            return Transition(
+                TaskState.CODING,
+                (Action("schedule", reason="dag"),),
+                attempt_reset=True,
+            )
+        return Transition(
+            TaskState.CODING,
+            (Action("dispatch", Role.CODER),),
+            attempt_reset=True,
+        )
+    if event.type in _FAILURE_EVENTS:
+        return _retry_or_fail(
+            TaskState.PLANNING, Role.PLANNER, lim.attempt, lim.max_attempts, event.reason
+        )
+    return None
+
+
+def _coding(event: Event, lim: _Limits) -> Transition | None:
+    if lim.self_assign:
+        return _coding_self_assign(event)
+    if event.type == "result" and event.ok:
+        return Transition(
+            TaskState.CRITIQUE,
+            (Action("dispatch", Role.CRITIC),),
+            attempt_reset=True,
+        )
+    if event.type in _FAILURE_EVENTS:
+        return _retry_or_fail(
+            TaskState.CODING, Role.CODER, lim.attempt, lim.max_attempts, event.reason
+        )
+    return None
+
+
+def _coding_self_assign(event: Event) -> Transition | None:
+    if event.type == "result" and event.ok:
+        if event.all_steps_done:
+            return Transition(
+                TaskState.CRITIQUE,
+                (Action("dispatch", Role.CRITIC),),
+                attempt_reset=True,
+            )
+        return Transition(TaskState.CODING, (Action("schedule"),))
+    if event.type in _FAILURE_EVENTS:
+        if event.exhausted:
+            return Transition(
+                TaskState.FAILED,
+                (Action("escalate", reason=event.reason or "step failed"),),
+            )
+        return Transition(TaskState.CODING, (Action("schedule"),))
+    return None
+
+
+def _revise(event: Event, lim: _Limits) -> Transition | None:
+    if event.type != "start":
+        return None
+    if lim.self_assign:
+        return Transition(
+            TaskState.CODING,
+            (Action("schedule", reason="revision"),),
+            attempt_reset=True,
+        )
+    return Transition(
+        TaskState.CODING,
+        (Action("dispatch", Role.CODER),),
+        attempt_reset=True,
+    )
+
+
+def _critique(event: Event, lim: _Limits) -> Transition | None:
+    # T3: human decision from the parked approval gate.
+    if event.type == "human_decision":
+        return _human_decision(event, lim)
+    if event.type == "result" and event.ok:
+        return _verdict(event, lim)
+    if event.type in _FAILURE_EVENTS:
+        return _retry_or_fail(
+            TaskState.CRITIQUE, Role.CRITIC, lim.attempt, lim.max_attempts, event.reason
+        )
+    return None
+
+
+def _human_decision(event: Event, lim: _Limits) -> Transition:
+    if event.approved:
+        return Transition(TaskState.DONE, (Action("finish"),))
+    if lim.revisions < lim.max_revisions:
+        return Transition(TaskState.REVISE, revision_delta=1, attempt_reset=True)
+    return Transition(
+        TaskState.FAILED,
+        (Action("escalate", reason="rejected at gate, max revisions reached"),),
+    )
+
+
+def _verdict(event: Event, lim: _Limits) -> Transition:
+    approved = event.approved
+    if approved is True:
+        # T3 gate "always": even an approval parks for the human.
+        if lim.gate == "always":
+            return Transition(TaskState.CRITIQUE, (Action("park", reason="gate always"),))
+        return Transition(TaskState.DONE, (Action("finish"),))
+    if approved is False:
+        # T3 gate "always"/"fail": a rejection parks instead of
+        # auto-revising, so the human sees the verdict first.
+        if lim.gate in ("always", "fail"):
+            return Transition(TaskState.CRITIQUE, (Action("park", reason="critic rejected"),))
+        if lim.revisions < lim.max_revisions:
+            return Transition(
+                TaskState.REVISE,
+                revision_delta=1,
+                attempt_reset=True,
+            )
+        return Transition(
+            TaskState.FAILED,
+            (Action("escalate", reason="max revisions reached"),),
+        )
+    return _retry_or_fail(
+        TaskState.CRITIQUE,
+        Role.CRITIC,
+        lim.attempt,
+        lim.max_attempts,
+        "critic returned no verdict",
+    )
+
+
+_HANDLERS: dict[TaskState, Handler] = {
+    TaskState.RECEIVED: _received,
+    TaskState.WAIT_INPUT: _wait_input,
+    TaskState.PLANNING: _planning,
+    TaskState.CODING: _coding,
+    TaskState.REVISE: _revise,
+    TaskState.CRITIQUE: _critique,
+}
+
+
 def transition(
     state: TaskState,
     event: Event,
@@ -124,150 +300,15 @@ def transition(
             (Action("cancel", reason=event.reason or "cancelled"),),
         )
 
-    # An agent asked a clarifying question: park in WAIT_INPUT until a human
-    # answers (Event("answer")), regardless of the current pipeline stage.
     if event.type == "ask":
-        if state is TaskState.WAIT_INPUT:
-            return Transition(state)
-        return Transition(
-            TaskState.WAIT_INPUT,
-            (Action("ask", role=event.role, reason=event.reason),),
-            attempt_reset=True,
+        return _ask(state, event)
+
+    handler = _HANDLERS.get(state)
+    if handler is not None:
+        result = handler(
+            event,
+            _Limits(attempt, revisions, max_attempts, max_revisions, self_assign, gate),
         )
-
-    if state is TaskState.WAIT_INPUT:
-        if event.type == "answer":
-            role = event.role or Role.PLANNER
-            resume = {
-                Role.PLANNER: TaskState.PLANNING,
-                Role.CODER: TaskState.CODING,
-                Role.CRITIC: TaskState.CRITIQUE,
-            }[role]
-            return Transition(resume, (Action("dispatch", role),), attempt_reset=True)
-        return Transition(state)
-
-    if state is TaskState.RECEIVED:
-        if event.type == "start":
-            return Transition(TaskState.PLANNING, (Action("dispatch", Role.PLANNER),))
-        return Transition(state)
-
-    if state is TaskState.PLANNING:
-        if event.type == "result" and event.ok:
-            if self_assign:
-                return Transition(
-                    TaskState.CODING,
-                    (Action("schedule", reason="dag"),),
-                    attempt_reset=True,
-                )
-            return Transition(
-                TaskState.CODING,
-                (Action("dispatch", Role.CODER),),
-                attempt_reset=True,
-            )
-        if event.type in ("result", "failure", "timeout"):
-            return _retry_or_fail(
-                TaskState.PLANNING,
-                Role.PLANNER,
-                attempt,
-                max_attempts,
-                event.reason,
-            )
-
-    if state is TaskState.CODING:
-        if self_assign:
-            if event.type == "result" and event.ok:
-                if event.all_steps_done:
-                    return Transition(
-                        TaskState.CRITIQUE,
-                        (Action("dispatch", Role.CRITIC),),
-                        attempt_reset=True,
-                    )
-                return Transition(TaskState.CODING, (Action("schedule"),))
-            if event.type in ("result", "failure", "timeout"):
-                if event.exhausted:
-                    return Transition(
-                        TaskState.FAILED,
-                        (Action("escalate", reason=event.reason or "step failed"),),
-                    )
-                return Transition(TaskState.CODING, (Action("schedule"),))
-        if event.type == "result" and event.ok:
-            return Transition(
-                TaskState.CRITIQUE,
-                (Action("dispatch", Role.CRITIC),),
-                attempt_reset=True,
-            )
-        if event.type in ("result", "failure", "timeout"):
-            return _retry_or_fail(
-                TaskState.CODING,
-                Role.CODER,
-                attempt,
-                max_attempts,
-                event.reason,
-            )
-
-    if state is TaskState.REVISE:
-        if event.type == "start":
-            if self_assign:
-                return Transition(
-                    TaskState.CODING,
-                    (Action("schedule", reason="revision"),),
-                    attempt_reset=True,
-                )
-            return Transition(
-                TaskState.CODING,
-                (Action("dispatch", Role.CODER),),
-                attempt_reset=True,
-            )
-
-    if state is TaskState.CRITIQUE:
-        # T3: human decision from the parked approval gate.
-        if event.type == "human_decision":
-            if event.approved:
-                return Transition(TaskState.DONE, (Action("finish"),))
-            if revisions < max_revisions:
-                return Transition(TaskState.REVISE, revision_delta=1, attempt_reset=True)
-            return Transition(
-                TaskState.FAILED,
-                (Action("escalate", reason="rejected at gate, max revisions reached"),),
-            )
-        if event.type == "result" and event.ok:
-            approved = event.approved
-            if approved is True:
-                # T3 gate "always": even an approval parks for the human.
-                if gate == "always":
-                    return Transition(TaskState.CRITIQUE, (Action("park", reason="gate always"),))
-                return Transition(TaskState.DONE, (Action("finish"),))
-            if approved is False:
-                # T3 gate "always"/"fail": a rejection parks instead of
-                # auto-revising, so the human sees the verdict first.
-                if gate in ("always", "fail"):
-                    return Transition(
-                        TaskState.CRITIQUE, (Action("park", reason="critic rejected"),)
-                    )
-                if revisions < max_revisions:
-                    return Transition(
-                        TaskState.REVISE,
-                        revision_delta=1,
-                        attempt_reset=True,
-                    )
-                return Transition(
-                    TaskState.FAILED,
-                    (Action("escalate", reason="max revisions reached"),),
-                )
-            return _retry_or_fail(
-                TaskState.CRITIQUE,
-                Role.CRITIC,
-                attempt,
-                max_attempts,
-                "critic returned no verdict",
-            )
-        if event.type in ("result", "failure", "timeout"):
-            return _retry_or_fail(
-                TaskState.CRITIQUE,
-                Role.CRITIC,
-                attempt,
-                max_attempts,
-                event.reason,
-            )
-
+        if result is not None:
+            return result
     return Transition(state)
