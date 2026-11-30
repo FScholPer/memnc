@@ -1525,16 +1525,26 @@ class Orchestrator:
                     continue
                 limit = float(last.get("timeout_s", 60)) + self.settings.orchestrator_grace_s
                 if now - float(last["at_epoch"]) > limit:
+                    # The list was read at the start of the pass. Re-read before
+                    # writing back, so a step that a worker finished meanwhile is
+                    # not overwritten with a timeout.
+                    current = await self.bus.get_snapshot(snapshot.task_id)
+                    if current is None or (
+                        current.state,
+                        current.attempt,
+                        current.last_action,
+                    ) != (snapshot.state, snapshot.attempt, snapshot.last_action):
+                        continue
                     log.warning(
                         "step timed out",
                         extra={
                             "task_id": snapshot.task_id,
                             "role": last.get("role"),
-                            "state": snapshot.state.value,
+                            "state": current.state.value,
                         },
                     )
                     await self._apply(
-                        snapshot,
+                        current,
                         Event(
                             "timeout",
                             ok=False,

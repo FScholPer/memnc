@@ -22,6 +22,9 @@ class ListBus:
     async def list_tasks(self):
         return self._snapshots
 
+    async def get_snapshot(self, task_id):
+        return next(snap for snap in self._snapshots if snap.task_id == task_id)
+
     async def emit_event(self, snapshot, event, detail=""):
         self.events.append((event, detail))
 
@@ -55,6 +58,78 @@ def test_timeout_pass_continues_after_a_failing_snapshot():
     asyncio.run(orch._reap_timeouts())
 
     assert applied == ["t1", "t2"]
+
+
+class StoreBus(ListBus):
+    """List returns the snapshot as read; get_snapshot returns the stored one."""
+
+    def __init__(self, listed, stored):
+        super().__init__([listed])
+        self._stored = stored
+
+    async def get_snapshot(self, task_id):
+        return self._stored
+
+
+def _timed_out(task_id: str, **fields) -> TaskSnapshot:
+    return _snapshot(
+        task_id,
+        state=TaskState.CODING,
+        last_action={"at_epoch": time.time() - 1000, "timeout_s": 60, "role": "coder"},
+        **fields,
+    )
+
+
+def test_timeout_is_skipped_when_the_step_moved_after_the_list_was_read():
+    listed = _timed_out("m1", attempt=0)
+    stored = _timed_out("m1", attempt=0)
+    stored.state = TaskState.CRITIQUE  # a worker advanced it meanwhile
+    stored.last_action = {"at_epoch": time.time(), "timeout_s": 60, "role": "critic"}
+    orch = _orchestrator(StoreBus(listed, stored))
+    applied: list[TaskSnapshot] = []
+
+    async def apply(snapshot, event):
+        applied.append(snapshot)
+
+    orch._apply = apply  # type: ignore[method-assign]
+
+    asyncio.run(orch._reap_timeouts())
+
+    assert applied == []
+
+
+def test_timeout_is_skipped_when_the_attempt_changed_after_the_list_was_read():
+    listed = _timed_out("m2", attempt=0)
+    stored = _timed_out("m2", attempt=1)
+    stored.last_action = dict(listed.last_action or {})
+    orch = _orchestrator(StoreBus(listed, stored))
+    applied: list[TaskSnapshot] = []
+
+    async def apply(snapshot, event):
+        applied.append(snapshot)
+
+    orch._apply = apply  # type: ignore[method-assign]
+
+    asyncio.run(orch._reap_timeouts())
+
+    assert applied == []
+
+
+def test_timeout_applies_to_the_re_read_snapshot_when_unchanged():
+    listed = _timed_out("m3", attempt=0)
+    stored = _timed_out("m3", attempt=0)
+    stored.last_action = dict(listed.last_action or {})
+    orch = _orchestrator(StoreBus(listed, stored))
+    applied: list[TaskSnapshot] = []
+
+    async def apply(snapshot, event):
+        applied.append(snapshot)
+
+    orch._apply = apply  # type: ignore[method-assign]
+
+    asyncio.run(orch._reap_timeouts())
+
+    assert applied == [stored]
 
 
 def test_stale_claim_pass_continues_after_a_failing_snapshot():
