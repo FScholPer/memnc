@@ -18,12 +18,13 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 - `SUBMITTED` planned · `WORKING` in progress · `COMPLETED` done and verified
 - `CANCELED` dropped · `DEFERRED` kept, not scheduled (no A2A equivalent)
 
-### P0 — now (10)
+### P0 — now (11)
 
 | ID | Task | State |
 |---|---|---|
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | WORKING |
-| T3.8 | Swarm-vs-single benchmark | SUBMITTED |
+| T3.8 | Swarm-vs-single benchmark | WORKING |
+| T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ce... | SUBMITTED |
 | T11.1 | Node users cannot write mesh_grants / mesh_revocations or reshape streams (deny list in... | WORKING |
 | T11.2 | Heartbeat grants take the node from the subject; revoked nodes skipped | WORKING |
 | T11.3 | Trust credit on claim only for ids that hold a grant | WORKING |
@@ -125,7 +126,7 @@ T7.2, T10.5
 |---|---|---|---|
 | [E1](#e1-substrate-and-mesh-core) | Substrate and mesh core | T1.1–T1.7 | 4 |
 | [E2](#e2-harness-layer) | Harness layer | T2.1–T2.6 | 1 |
-| [E3](#e3-backlog-and-scheduling) | Backlog and scheduling | T3.1–T3.10 | 2 |
+| [E3](#e3-backlog-and-scheduling) | Backlog and scheduling | T3.1–T3.11 | 3 |
 | [E4](#e4-task-safety-and-human-in-the-loop) | Task safety and human-in-the-loop (P5) | T4.1–T4.8 | 7 |
 | [E5](#e5-elite-evolution) | ELITE evolution (P6) | T5.1–T5.6 | 0 |
 | [E6](#e6-routing-and-learning) | Routing and learning (P7) | T6.1–T6.8 | 3 |
@@ -193,7 +194,8 @@ Plan-level queue, claims, routing by evidence.
 | T3.5 | Daemonized backlog driver | ✅ | §14.15.4 |
 | T3.6 | Wake-on-backlog / WOL | ✅ | §14.15.8 |
 | T3.7 | Cross-task dependency resolution | ✅ | §14.15.12 |
-| T3.8 | Swarm-vs-single benchmark | ☐ | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22) |
+| T3.8 | Swarm-vs-single benchmark | 🟡 | §14.15.9 · **P0**: decides whether E5 and E6 go ahead (§22). Partial: arm A hard tier 31/32 over 32 runs, paused; arms B and C not run; judges differ between arms (see T3.11) |
+| T3.11 | Benchmark rerun with one judge model for arms B and C, and a task set that is not at ceiling | ☐ | **P0** · needed before T3.8 can conclude; resume the saved results (same run ids) |
 | T3.9 | Pheromone routing: init, selection, worker honouring, decay | 🟡 | **P2** · §14.15.10 — consolidation open |
 | T3.10 | Swarm-to-human legibility (discussion first) | ⏸ | §14.15.11 · deferred, roadmap §22 |
 
