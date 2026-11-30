@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 import urllib.request
@@ -366,18 +367,26 @@ def _tail_lines(path: Path, max_bytes: int, count: int) -> list[str]:
     return lines[-count:]
 
 
+_UNIT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9@:._\\-]{0,254}")
+
+
 def daemon_status(units: str = "memnc-backlog-driver") -> dict[str, object]:
     """systemd --user unit states (comma-separated list)."""
     out: dict[str, object] = {}
     for unit in units.split(","):
+        name = unit.strip()
+        # The name reaches systemctl: refuse anything that could read as an option.
+        if not _UNIT_NAME.fullmatch(name):
+            out[name] = "error: invalid unit name"
+            continue
         try:
             proc = subprocess.run(
-                ["systemctl", "--user", "is-active", unit.strip()],
+                ["systemctl", "--user", "is-active", "--", name],
                 capture_output=True,
                 text=True,
                 timeout=5,
             )
-            out[unit.strip()] = proc.stdout.strip() or proc.stderr.strip()
+            out[name] = proc.stdout.strip() or proc.stderr.strip()
         except (subprocess.TimeoutExpired, OSError) as exc:
-            out[unit.strip()] = f"error: {exc}"
+            out[name] = f"error: {exc}"
     return out
