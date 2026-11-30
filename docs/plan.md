@@ -184,7 +184,8 @@ A lightweight, horizontally scalable multi-agent system where:
 - NATS (Docker) is the only transport: pub/sub for events, request/reply for task submission and health.
 - A state-machine orchestrator assigns roles (`planner`, `coder`, `critic`), tracks each task's state durably, and routes payloads.
 - Each worker node runs local MCP tool servers (filesystem + shell) and talks to a **local inference runtime** (Ollama or any OpenAI-compatible endpoint).
-- No agent framework, no cloud services, no LangChain/CrewAI/etc. Python + NATS + HTTP only.
+- No agent framework, no LangChain/CrewAI/etc. Python + NATS + HTTP only. No cloud service in the default
+  path: cloud is an opt-in last resort for review, used only when no local model can review (§6.4).
 
 ## 2. Non-goals
 
@@ -354,6 +355,17 @@ to the next role (`next_role`) and the claim gate applies at every step.
 
 Both models write the same snapshot and emit the same events, so the console, Telegram and
 the ledger see one history.
+
+### 6.4 Escalation ladder for review
+
+Local first, in this order. A step is taken only when the one before it cannot review the work.
+
+1. **Primary model.** The healthy model the roster picks for the role.
+2. **Larger local model.** A configured bigger model for the role (`escalation_models`, for example the planner's escalation model).
+3. **Discuss round.** A debate among healthy local models (roadmap E2, `harnesses/discuss.py`).
+4. **Cloud model.** Opt-in in config, off by default. Used only when steps 1 to 3 are all unavailable. Each use is recorded as an escalation event. A cloud model never replaces a healthy local critic.
+
+Stuck work (turn, step, or timeout limits) is classified and then routed through the same ladder and the clarify path (§6.1, `ask`). It is not retried silently with the same budget.
 
 ## 7. Workers
 
