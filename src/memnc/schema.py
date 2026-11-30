@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 import time
 import uuid
 from enum import StrEnum
@@ -106,6 +107,8 @@ MODEL_REQUEST_KEY = "mreq.{request_id}"
 
 # T7: per-model reputation from critic verdicts (hard numbers only).
 REPUTATION_KEY = "model_rep.{model}"
+# T6.8: capacity profile per node:model route (plan §6.5).
+CAPACITY_PREFIX = "capacity."
 
 
 def background_key(task_id: str) -> str:
@@ -117,6 +120,16 @@ def background_key(task_id: str) -> str:
 def reputation_key(model: str) -> str:
     """KV-safe reputation key (KV charset forbids ':' — ollama tags use it)."""
     return REPUTATION_KEY.format(model=model.replace(":", "_"))
+
+
+def capacity_key(route: str) -> str:
+    """KV-safe capacity key for a ``node:model`` route.
+
+    NATS KV keys allow only letters, digits and ``_-=.``; every other
+    character (the ``:`` of a route, ollama ``/`` paths) becomes ``_``. Two
+    routes that differ only in those characters share a key.
+    """
+    return CAPACITY_PREFIX + re.sub(r"[^A-Za-z0-9_=.-]", "_", route)
 
 
 # T2: human intervention over an approved channel (Telegram observer). The

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
@@ -27,6 +28,7 @@ from nats.js.errors import (
 )
 
 from . import acl
+from .capacity import Phase, Profile
 from .config import Settings
 from .observations import OBSERVATIONS_BUCKET, TaskObservation
 from .pheromone import PheromoneStore
@@ -36,6 +38,7 @@ from .revocation import (
     revocation_key,
 )
 from .schema import (
+    CAPACITY_PREFIX,
     GRANT_BUCKET,
     MODEL_REQUEST_KEY,
     MODEL_REQUESTS_BUCKET,
@@ -69,6 +72,7 @@ from .schema import (
     TaskState,
     TrustEntry,
     background_key,
+    capacity_key,
     new_id,
     now_iso,
     reputation_key,
@@ -81,6 +85,31 @@ from .scoring import signed_attribution
 REGISTRY_TTL = 120  # seconds
 
 log = logging.getLogger(__name__)
+
+
+def _profile_to_json(profile: Profile) -> bytes:
+    """Capacity profiles cross the bus as JSON; the dataclass stays bus-free."""
+    body = {
+        "route": profile.route,
+        "phase": profile.phase.value,
+        "seen": profile.seen,
+        "trials": profile.trials,
+        "successes": profile.successes,
+        "updated_at": profile.updated_at,
+    }
+    return json.dumps(body).encode("utf-8")
+
+
+def _profile_from_json(raw: bytes) -> Profile:
+    body = json.loads(raw)
+    return Profile(
+        route=str(body["route"]),
+        phase=Phase(body["phase"]),
+        seen=int(body["seen"]),
+        trials=float(body["trials"]),
+        successes=float(body["successes"]),
+        updated_at=float(body["updated_at"]),
+    )
 
 
 class Bus:
@@ -481,6 +510,35 @@ class Bus:
                 entry = await self.kv.get(key)
                 out.append(ModelReputation.model_validate_json(entry.value))
         return sorted(out, key=lambda r: r.model)
+
+    # -- T6.8: capacity profile per route --------------------------------------
+    async def get_capacity(self, route: str) -> Profile | None:
+        """Fetch the capacity profile for a ``node:model`` route; None if never recorded."""
+        assert self.kv is not None
+        try:
+            entry = await self.kv.get(capacity_key(route))
+        except (KeyError, KeyNotFoundError):
+            return None
+        return _profile_from_json(entry.value)
+
+    async def record_capacity(self, route: str, profile: Profile) -> None:
+        """Persist a route's capacity profile (last write wins; best effort)."""
+        assert self.kv is not None
+        await self.kv.put(capacity_key(route), _profile_to_json(profile))
+
+    async def list_capacity(self) -> list[Profile]:
+        """All recorded capacity profiles, alphabetical by route."""
+        assert self.kv is not None
+        out: list[Profile] = []
+        try:
+            keys = await self.kv.keys()
+        except NoKeysError:
+            return out
+        for key in keys:
+            if str(key).startswith(CAPACITY_PREFIX):
+                entry = await self.kv.get(key)
+                out.append(_profile_from_json(entry.value))
+        return sorted(out, key=lambda p: p.route)
 
     async def publish_model_decision(self, request: ModelRequest) -> None:
         """Announce an approve/reject decision so nodes can act on it."""
