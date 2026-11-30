@@ -202,8 +202,10 @@ def _coder_worker(tmp_path, harness_name):
         role="coder",
         workspace_root=str(tmp_path / "ws"),
         mcp_enabled=False,
-        harness_coder=harness_name,
     )
+    # Fake harnesses register at runtime, so they are not in the harness_coder
+    # Literal; the assignment skips validation (validate_assignment is off).
+    settings.harness_coder = harness_name
     return Worker(settings, backend=None, tools=_FakeTools(), bus=_FakeBus())
 
 

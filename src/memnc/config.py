@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .schema import Role
@@ -103,7 +103,7 @@ class Settings(BaseSettings):
     # the mesh routes by its own history, no central scheduler.
     claim_synergy_gate: bool = True
     claim_synergy_min_samples: int = 3
-    claim_synergy_min_ratio: float = 0.3
+    claim_synergy_min_ratio: float = Field(default=0.3, ge=0.0, le=1.0)
     # Only the most recent N observations per server feed the gate, so a
     # benched server can earn its way back instead of staying dead forever.
     claim_synergy_window: int = 20
@@ -151,6 +151,29 @@ class Settings(BaseSettings):
             return None
         return v
 
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _upper_log_level(cls, v):
+        """setup_logging has always upper-cased the level; keep "info" valid."""
+        return v.upper() if isinstance(v, str) else v
+
+    @field_validator("nats_kv_replicas")
+    @classmethod
+    def _kv_replicas_topology(cls, v: int) -> int:
+        if v not in (1, 3):
+            raise ValueError("must be 1 (solo/duo) or 3 (Raft-replicated mesh)")
+        return v
+
+    @model_validator(mode="after")
+    def _claim_outlives_a_legitimate_step(self) -> Settings:
+        floor = self.critic_timeout_s + self.orchestrator_grace_s
+        if self.claim_ttl_s <= floor:
+            raise ValueError(
+                f"claim_ttl_s ({self.claim_ttl_s:g}) must exceed critic_timeout_s + "
+                f"orchestrator_grace_s ({floor:g})"
+            )
+        return self
+
     # workspace / tools
     workspace_root: Path = Path("/workspace")
     mcp_enabled: bool = True
@@ -177,7 +200,7 @@ class Settings(BaseSettings):
     # loop) or "pi" (external pi CLI against the workspace; host-side for
     # now -- see docs/roadmap.md §14.14). Harnesses share one contract
     # (memnc.harnesses.Harness), so weak->strong handoff stays routing policy.
-    harness_coder: str = "inproc"
+    harness_coder: Literal["discuss", "inproc", "opencode", "pi"] = "inproc"
     # DiscussHarness (14.14 item 4): models that debate the coder prompt as
     # text before one winner is executed by the in-proc tool loop. JSON env
     # list; empty falls back to [model_coder] (single-proposal degenerate case).
@@ -205,7 +228,7 @@ class Settings(BaseSettings):
     # When set, workers poll the ledger and CAS-claim claimable RECEIVED
     # tasks themselves instead of waiting for orchestrator dispatch.
     mesh_claim: bool = False
-    claim_poll_s: float = 5.0
+    claim_poll_s: float = Field(default=5.0, gt=0)
     # M14: claimed tasks run their pipeline worker-driven — the finishing
     # worker advances the snapshot itself; the orchestrator is a spectator.
     self_pipeline: bool = True
@@ -323,7 +346,7 @@ class Settings(BaseSettings):
     # routing is unchanged until a node opts in.
     capacity_routing: bool = False
 
-    log_level: str = "INFO"
+    log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = "INFO"
     # Bench checkers import model-written code. Off by default; a node that
     # runs bench with untrusted output turns this on to run each checker in a
     # child process with a minimal environment and a wall-clock limit.
