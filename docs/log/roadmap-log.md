@@ -3268,3 +3268,32 @@ micro-service API instead.
 **Not verified:** the individual claims in the sources above, beyond the abstracts shown by search.
 Membership lists are as published on the foundation pages at the time of the search.
 
+
+## 24. Complexity refactor and local model smoke test (2026-11-30)
+
+**Smoke test (both models, LM Studio on port 1234).** `qwen3.8-27b-splash` and `google/gemma-4-31b-qat`
+each answered one coder task and one critic review. Calls took 1–2 seconds. Both critics caught the
+seeded bug (`a - b` for `a + b`). Gemma wrapped its JSON verdict in a code fence, so the verdict parser
+must strip fences, or the output counts as `invalid_output`. The 20-task probation (T6.7) has not run.
+
+**Hotspots.** A rough cyclomatic count over `src/memnc` (own script, not radon) put these at the top:
+`telegram.handle_command` (63), `orchestrator._handle_result` (57), `fsm.transition` (42),
+`orchestrator._apply` (42), `agent.run_agent` (37), `orchestrator._on_control` (31),
+`worker._advance` (30), `worker._run_impl` (29).
+
+**Done, each step checked against HEAD:**
+- `fsm.transition` split into one handler per state. A differential run over 1,990,656 combinations
+  of state, event, role, flags and limits matches the old function.
+- Result intake moved to `results.py`: `stale_result` and `artifact_gate`. Differential run over
+  20,045 randomized cases matches; 8 unit tests added.
+- `_apply` action loop split into `_run_action` and one method per action. A differential run in 27
+  scenarios matches on bus calls, events and final snapshots. The branches `park`, `ask` and `cancel`
+  had no tests before; 3 tests added.
+
+**Open:** `telegram.handle_command`, `agent.run_agent`, `orchestrator._on_control`, the worker run
+path. `src/memnc/capacity.py` (T6.7) is written but not committed and has no tests yet.
+
+**Test baseline.** 1076 passed. `tests/test_mcp_stdio.py::test_mcp_client_reconnects_after_server_death`
+fails on macOS because it reads `/proc`, which is Linux-only. CI runs on Linux. Making it portable is open.
+
+**Process.** Follow-up work goes onto `review/deep-check`, which is PR #50, so the owner reviews one PR.

@@ -33,10 +33,11 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (20)
+### P1 — next (21)
 
 | ID | Task | State |
 |---|---|---|
+| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: fsm.... | WORKING |
 | T2.6 | Foreign-harness tool/approval routing over NATS | SUBMITTED |
 | T4.1 | Lease by liveness: heartbeat-age reap, explicit requeue event, DLQ | SUBMITTED |
 | T4.2 | Mid-turn suspension: AWAITING_HUMAN + continuation cursor | SUBMITTED |
@@ -122,7 +123,7 @@ T7.2, T10.5
 
 | Epic | Title | Tasks | Open |
 |---|---|---|---|
-| [E1](#e1-substrate-and-mesh-core) | Substrate and mesh core | T1.1–T1.6 | 3 |
+| [E1](#e1-substrate-and-mesh-core) | Substrate and mesh core | T1.1–T1.7 | 4 |
 | [E2](#e2-harness-layer) | Harness layer | T2.1–T2.6 | 1 |
 | [E3](#e3-backlog-and-scheduling) | Backlog and scheduling | T3.1–T3.10 | 2 |
 | [E4](#e4-task-safety-and-human-in-the-loop) | Task safety and human-in-the-loop (P5) | T4.1–T4.8 | 7 |
@@ -164,6 +165,7 @@ Bus, FSM, attribution, node membership.
 | T1.4 | node-c (192.168.8.180) back on the bus and on mesh HEAD | 🟡 | **P0** · §15.4.2; mesh task `1a212915d13e…` |
 | T1.5 | Durable tasks instead of one-shot (retry, error-aware) | 🟡 | **P2** · §15.4.3 — slice 1 shipped |
 | T1.6 | VRAM as a schedulable resource on the admission path | ☐ | **P2** · §15.4.6 (design note) |
+| T1.7 | Complexity hotspots: split the largest functions so each change is testable. Done: `fsm.transition`, result intake (`results.py`), `_apply` actions. Open: `telegram.handle_command`, `agent.run_agent`, worker run path | 🟡 | **P1** · log §24; each step checked by a differential run against HEAD |
 
 ## E2 Harness layer
 
