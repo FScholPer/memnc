@@ -8,6 +8,7 @@ human-gated (``ModelReputation.retired``).
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -23,6 +24,7 @@ PROMOTE_LB = 0.5
 DEGRADE_LB = 0.3
 DEFAULT_HALF_LIFE_S = 7 * 24 * 3600
 Z_95 = 1.96
+EXPLORE_SHARE = 0.05
 
 
 @dataclass(frozen=True)
@@ -96,3 +98,48 @@ def record(
 def in_roster(p: Profile) -> bool:
     """Proven and degraded routes take default traffic; candidates do not."""
     return p.phase is not Phase.CANDIDATE
+
+
+def choose_route(
+    profiles: dict[str, Profile],
+    candidates: list[str],
+    now: float,
+    rng: random.Random,
+    explore_share: float = EXPLORE_SHARE,
+) -> str | None:
+    """Pick one ``node:model`` route from ``candidates`` (preference order).
+
+    Proven and degraded routes are scored by one Thompson draw from
+    ``Beta(successes + 1, failures + 1)`` over their decayed evidence, and the
+    highest draw wins. With probability ``explore_share`` a candidate-phase
+    route is picked uniformly instead, so probation keeps receiving work. A
+    route with no profile counts as a candidate. If nothing is proven, a
+    candidate is picked uniformly. Returns None only for an empty list.
+
+    Retired routes are not known here; the caller filters them out first.
+    Pure: the clock and the rng are passed in, so a seeded rng is deterministic.
+    """
+    probation: list[str] = []
+    weighted: list[tuple[str, Profile]] = []
+    for route in candidates:
+        profile = profiles.get(route)
+        if profile is None:
+            probation.append(route)
+            continue
+        scored = current(profile, now)
+        if scored.phase is Phase.CANDIDATE:
+            probation.append(route)
+        else:
+            weighted.append((route, scored))
+    if probation and (not weighted or rng.random() < explore_share):
+        return rng.choice(probation)
+    if not weighted:
+        return None
+    best: str | None = None
+    best_draw = -1.0
+    for route, scored in weighted:
+        failures = max(0.0, scored.trials - scored.successes)
+        draw = rng.betavariate(scored.successes + 1, failures + 1)
+        if draw > best_draw:
+            best, best_draw = route, draw
+    return best
