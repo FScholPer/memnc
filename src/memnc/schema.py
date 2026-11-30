@@ -100,6 +100,7 @@ ROSTER_TTL = 60  # seconds; worker heartbeats refresh every ~20s
 # loads the model from disk — no network download. If no node has it on disk
 # either, the request falls back to a "pull" proposal (T7 path).
 SUBJECT_MODEL_DECISION = "mesh.model.decision"
+SUBJECT_MODEL_INTENT = "mesh.model.intent"  # plain NATS core: mesh states demand, node executes
 MODEL_REQUESTS_BUCKET = "model_requests"
 MODEL_REQUEST_KEY = "mreq.{request_id}"
 
