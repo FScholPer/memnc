@@ -15,7 +15,7 @@ from .api import ApiServer
 from .bus import Bus
 from .config import Settings, get_settings
 from .failclass import MODEL_LEVEL_KINDS, classify_failure
-from .fsm import Event, done_block_reason, transition
+from .fsm import Action, Event, done_block_reason, transition
 from .fsutil import apply_artifacts
 from .harnesses.workspace import workspace_listing
 from .observations import TaskObservation, observation_from_snapshot
@@ -1031,65 +1031,80 @@ class Orchestrator:
             await self._deposit_pheromone(snapshot)
 
         for action in result.actions:
-            if action.type == "dispatch" and action.role is not None:
-                await self._dispatch(snapshot, action.role)
-            elif action.type == "finish":
-                if gate_block:
-                    await self.bus.put_snapshot(snapshot)
-                    await self.bus.emit_event(snapshot, "task.failed", gate_block)
-                    continue
-                snapshot.record("task.done")
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.done", "workflow complete")
-            elif action.type == "escalate":
-                snapshot.record("task.failed", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.failed", action.reason)
-                await self.bus.dead_letter(
-                    Envelope(
-                        task_id=snapshot.task_id,
-                        trace_id=snapshot.trace_id,
-                        kind="event",
-                        node=self.settings.node_name,
-                        payload={"reason": action.reason, "task": snapshot.task},
-                    ),
-                    action.reason,
-                )
-            elif action.type == "cancel":
-                snapshot.record("task.cancelled", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(snapshot, "task.cancelled", action.reason)
-            elif action.type == "park":
-                # T3 approval gate: park at CRITIQUE for a human decision.
-                snapshot.needs_human = True
-                snapshot.record("task.parked", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                verdict = "approved" if event.approved else "rejected"
-                summary = snapshot.critique.summary if snapshot.critique else ""
-                await self.bus.emit_event(
-                    snapshot,
-                    "task.parked",
-                    f"critic {verdict}; {action.reason} — /approve or /reject "
-                    f"{snapshot.task_id} | {summary}",
-                )
-
-            elif action.type == "ask":
-                # Agent asked a clarifying question: surface it to the human.
-                snapshot.question = action.reason
-                snapshot.question_role = action.role
-                snapshot.record("task.question", action.reason)
-                await self.bus.put_snapshot(snapshot)
-                await self.bus.emit_event(
-                    snapshot,
-                    "task.question",
-                    f"question: {action.reason} — /answer {snapshot.task_id} <text>",
-                )
+            await self._run_action(snapshot, action, event, gate_block)
 
         if result.state is TaskState.REVISE:
             # 14.15.10: a failed verify is a failed edge - re-select so
             # pheromone never re-picks the strategy that just failed.
             await self._select_strategy(snapshot, failed_edge=snapshot.routing_edge)
             await self._apply(snapshot, Event("start"))
+
+    async def _run_action(
+        self, snapshot: TaskSnapshot, action: Action, event: Event, gate_block: str
+    ) -> None:
+        if action.type == "dispatch" and action.role is not None:
+            await self._dispatch(snapshot, action.role)
+        elif action.type == "finish":
+            await self._finish_task(snapshot, gate_block)
+        elif action.type == "escalate":
+            await self._escalate_task(snapshot, action.reason)
+        elif action.type == "cancel":
+            snapshot.record("task.cancelled", action.reason)
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.cancelled", action.reason)
+        elif action.type == "park":
+            await self._park_task(snapshot, action.reason, event)
+        elif action.type == "ask":
+            await self._ask_task(snapshot, action)
+
+    async def _finish_task(self, snapshot: TaskSnapshot, gate_block: str) -> None:
+        if gate_block:
+            await self.bus.put_snapshot(snapshot)
+            await self.bus.emit_event(snapshot, "task.failed", gate_block)
+            return
+        snapshot.record("task.done")
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(snapshot, "task.done", "workflow complete")
+
+    async def _escalate_task(self, snapshot: TaskSnapshot, reason: str) -> None:
+        snapshot.record("task.failed", reason)
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(snapshot, "task.failed", reason)
+        await self.bus.dead_letter(
+            Envelope(
+                task_id=snapshot.task_id,
+                trace_id=snapshot.trace_id,
+                kind="event",
+                node=self.settings.node_name,
+                payload={"reason": reason, "task": snapshot.task},
+            ),
+            reason,
+        )
+
+    async def _park_task(self, snapshot: TaskSnapshot, reason: str, event: Event) -> None:
+        # T3 approval gate: park at CRITIQUE for a human decision.
+        snapshot.needs_human = True
+        snapshot.record("task.parked", reason)
+        await self.bus.put_snapshot(snapshot)
+        verdict = "approved" if event.approved else "rejected"
+        summary = snapshot.critique.summary if snapshot.critique else ""
+        await self.bus.emit_event(
+            snapshot,
+            "task.parked",
+            f"critic {verdict}; {reason} — /approve or /reject {snapshot.task_id} | {summary}",
+        )
+
+    async def _ask_task(self, snapshot: TaskSnapshot, action: Action) -> None:
+        # Agent asked a clarifying question: surface it to the human.
+        snapshot.question = action.reason
+        snapshot.question_role = action.role
+        snapshot.record("task.question", action.reason)
+        await self.bus.put_snapshot(snapshot)
+        await self.bus.emit_event(
+            snapshot,
+            "task.question",
+            f"question: {action.reason} — /answer {snapshot.task_id} <text>",
+        )
 
     async def _select_strategy(self, snapshot: TaskSnapshot, failed_edge: str = "") -> None:
         """14.15.10 selection consumption: pick the strategy edge.
