@@ -782,9 +782,10 @@ class Orchestrator:
         """T6.8: one capacity outcome for the node:model route that ran this step.
 
         A step is a success when the worker returned ok and the critic did not
-        reject it. Off unless Settings.capacity_routing is set; best effort.
+        reject it. A clarifying question (ask) is neither, so it records nothing.
+        Off unless Settings.capacity_routing is set; best effort.
         """
-        if not self.settings.capacity_routing or not payload.model:
+        if not self.settings.capacity_routing or not payload.model or event.type != "result":
             return
         route = f"{envelope.node or '?'}:{payload.model}"
         ok = event.ok and event.approved is not False

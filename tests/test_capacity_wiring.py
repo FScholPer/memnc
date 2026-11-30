@@ -15,7 +15,14 @@ from memnc.capacity import Phase, Profile
 from memnc.config import Settings
 from memnc.fsm import Event
 from memnc.orchestrator import Orchestrator
-from memnc.schema import CriticOutput, ResultPayload, Role, TaskSnapshot, TaskState
+from memnc.schema import (
+    CriticOutput,
+    PlannerOutput,
+    ResultPayload,
+    Role,
+    TaskSnapshot,
+    TaskState,
+)
 
 
 class CapacityBus(FakeBus):
@@ -102,6 +109,21 @@ def test_critic_rejection_counts_as_a_failed_step():
     _deliver(orchestrator, bus, envelope)
     profile = bus.capacity["node-a:llama3.1:8b"]
     assert profile.seen == 1 and profile.successes == 0.0
+
+
+def test_clarifying_question_is_not_recorded_as_a_success():
+    orchestrator, bus = _orchestrator(capacity_routing=True)
+    snapshot = _snapshot("cap-on-ask")
+    bus.snapshots[snapshot.task_id] = snapshot
+    envelope = _result_envelope(snapshot.task_id, role=Role.PLANNER)
+    envelope.payload = ResultPayload(
+        ok=True,
+        output=PlannerOutput(question="which database?").model_dump(),
+        model="llama3.2:3b",
+    ).model_dump()
+    _deliver(orchestrator, bus, envelope)
+    assert snapshot.state is TaskState.WAIT_INPUT
+    assert bus.capacity == {}
 
 
 def test_result_without_model_records_nothing():
