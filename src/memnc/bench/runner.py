@@ -772,14 +772,19 @@ async def run_suite(
 
 
 def _load_done(out_path: Path) -> dict[str, RunResult]:
-    """Runs already recorded in the results file, keyed by run_id (resume support)."""
+    """Runs already completed in the results file, keyed by run_id (resume support).
+
+    A run that recorded an error (for example an HTTP failure) did not finish, so
+    it is run again instead of being skipped.
+    """
     if not out_path.exists():
         return {}
     done: dict[str, RunResult] = {}
     for line in out_path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             row = RunResult(**json.loads(line))
-            done[row.run_id] = row
+            if not row.error:
+                done[row.run_id] = row
     return done
 
 

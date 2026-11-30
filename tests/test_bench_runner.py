@@ -312,3 +312,15 @@ def test_load_done_reads_back_saved_runs(tmp_path):
     path.write_text(json.dumps(asdict(row)) + "\n", encoding="utf-8")
     assert _load_done(path) == {"hard_bst__A0": row}
     assert _load_done(tmp_path / "missing.jsonl") == {}
+
+
+def test_load_done_retries_runs_that_recorded_an_error(tmp_path):
+    from dataclasses import asdict
+
+    from memnc.bench.runner import RunResult, _load_done
+
+    failed = RunResult(run_id="hard_bst__A0", arm="A", task_id="hard_bst", tier="hard", rep=0)
+    failed.error = "HTTPStatusError: 400 Bad Request"
+    path = tmp_path / "runs.jsonl"
+    path.write_text(json.dumps(asdict(failed)) + "\n", encoding="utf-8")
+    assert _load_done(path) == {}
