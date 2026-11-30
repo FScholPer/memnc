@@ -1505,6 +1505,7 @@ class Orchestrator:
                 ("stale claim reaper", self._reap_stale_claims),
                 ("fanout aggregation", self._check_fanouts),
                 ("claim dispatch", self._dispatch_claimed),
+                ("clarify sweep", self._sweep_clarify),
             ):
                 try:
                     await reaper()
@@ -1666,6 +1667,41 @@ class Orchestrator:
                     await self._apply(snapshot, Event("start"))
             except Exception:  # noqa: BLE001 - one bad claim must not stop the pass
                 log.exception("claim dispatch failed", extra={"task_id": snapshot.task_id})
+
+    async def _sweep_clarify(self) -> None:
+        """Finish clarify rounds whose in-process deadline was lost.
+
+        The deadline is a task in memory. A restart while a round is open
+        drops it, and the round would stay open for good. Rounds older than
+        the deadline window are finished here, as the deadline would finish them.
+        """
+        now = time.time()
+        limit = self.settings.clarify_timeout_s + clarify.DEADLINE_GRACE_S
+        for listed in await self.bus.list_tasks():
+            try:
+                if not self._owns(listed) or not listed.clarify_started:
+                    continue
+                # Re-read: the deadline may have finished the round since the list.
+                snapshot = await self.bus.get_snapshot(listed.task_id)
+                if (
+                    snapshot is None
+                    or not snapshot.clarify_started
+                    or snapshot.state is not TaskState.WAIT_INPUT
+                ):
+                    continue
+                if snapshot.clarify_started_at > 0:
+                    age = now - snapshot.clarify_started_at
+                else:
+                    age = now_iso_age_s(snapshot.updated_at, now)
+                if age <= limit:
+                    continue
+                log.warning(
+                    "clarify round expired",
+                    extra={"task_id": snapshot.task_id, "age_s": int(age)},
+                )
+                await clarify.finish(self.bus, snapshot, apply=None)
+            except Exception:  # noqa: BLE001 - one round must not stop the sweep
+                log.exception("clarify sweep failed", extra={"task_id": listed.task_id})
 
     async def _recover(self) -> None:
         for snapshot in await self.bus.list_tasks():

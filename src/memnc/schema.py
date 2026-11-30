@@ -804,6 +804,8 @@ class TaskSnapshot(BaseModel):
     question_role: Role | None = None
     # M16 mesh-clarify: peer consult bookkeeping for the parked question.
     clarify_started: bool = False
+    # Epoch seconds when the open round started (0 = not recorded).
+    clarify_started_at: float = 0.0
     clarify_round: int = 0
     pending_consults: list[str] = Field(default_factory=list)
     peer_answers: dict[str, str] = Field(default_factory=dict)

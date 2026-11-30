@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 
 from .fsm import Event
@@ -28,6 +29,9 @@ from .schema import (
 log = logging.getLogger(__name__)
 
 ApplyFn = Callable[[TaskSnapshot, Event], Awaitable[None]]
+# The in-process deadline fires this long after the consult timeout; the
+# orchestrator sweep waits the same window before finishing a lost round.
+DEADLINE_GRACE_S = 30
 
 
 async def start(bus, settings, snapshot: TaskSnapshot) -> None:
@@ -46,6 +50,7 @@ async def start(bus, settings, snapshot: TaskSnapshot) -> None:
         return
 
     snapshot.clarify_started = True
+    snapshot.clarify_started_at = time.time()
     asker = snapshot.question_role or Role.PLANNER
     peers = [
         role
@@ -86,7 +91,7 @@ async def start(bus, settings, snapshot: TaskSnapshot) -> None:
 
 async def _deadline(bus, settings, task_id: str) -> None:
     """Finish the clarify round even when a peer never answers."""
-    await asyncio.sleep(settings.clarify_timeout_s + 30)
+    await asyncio.sleep(settings.clarify_timeout_s + DEADLINE_GRACE_S)
     snapshot = await bus.get_snapshot(task_id)
     if (
         snapshot is None
