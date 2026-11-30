@@ -102,6 +102,7 @@ def botfather_commands() -> list[dict[str, str]]:
             out.append({"command": name, "description": desc})
     return out
 
+
 SUBJECT_ALL_EVENTS = SUBJECT_EVENTS.format(task_id="*")
 
 
@@ -128,6 +129,7 @@ def is_write_text(text: str, armed: bool) -> bool:
     if not stripped.startswith("/"):
         return armed
     return stripped.split(maxsplit=1)[0].lstrip("/").lower() in WRITE_VERBS
+
 
 # Quieter digest: progress states that never need operator action. Their
 # transitions are suppressed (TELEGRAM_QUIET_PROGRESS, default on); terminal
@@ -482,6 +484,35 @@ def _redact(text: str, token: str) -> str:
     return text.replace(token, "[REDACTED]")
 
 
+def _task_argument(cmd: str, parts: list[str]) -> tuple[str, str]:
+    """(argument, model_override) for submit, cancel and retry, as typed.
+
+    ``/retry <id> --model <name>`` reruns the task on another model; the
+    override is ``"__missing__"`` when ``--model`` has no name after it.
+    """
+    if cmd == "submit":
+        # task text may contain multiple words -- keep them all
+        argument = " ".join(parts[1:]) if len(parts) >= 2 else ""
+    else:
+        argument = parts[1] if len(parts) >= 2 else ""
+    if cmd == "retry" and len(parts) >= 3:
+        # Retry flags ride in the third split part ("--model <name>").
+        argument = f"{argument} {parts[2]}"
+    model_override = ""
+    if cmd == "retry":
+        words = argument.split()
+        if "--model" in words:
+            idx = words.index("--model")
+            if idx + 1 < len(words):
+                model_override = words[idx + 1]
+                words = words[:idx] + words[idx + 2 :]
+            else:
+                model_override = "__missing__"
+        if words:
+            argument = words[0]
+    return argument, model_override
+
+
 class TelegramObserver:
     """NATS events -> Telegram; read commands plus the ONE gated write path
     (approve/reject on model requests, plan §14.7)."""
@@ -568,9 +599,7 @@ class TelegramObserver:
                     # P1 item 5: deliver the result, not just the ledger state.
                     snapshot = await self.bus.get_snapshot(task_id)
                     if snapshot is not None:
-                        await self.broadcast(
-                            format_done_card(snapshot.model_dump())
-                        )
+                        await self.broadcast(format_done_card(snapshot.model_dump()))
                     else:
                         await self.broadcast(line)
                 else:
@@ -662,150 +691,177 @@ class TelegramObserver:
         if not parts:
             return
         cmd = parts[0].lstrip("/").lower()
-        if cmd == "status":
-            snapshots = await self.bus.list_tasks()
-            nodes = await self.bus.list_nodes()
-            requests = await self.bus.list_model_requests()
-            observations = await self.bus.list_observations()
+        handler = TelegramObserver._COMMANDS.get(cmd)
+        if handler is None or not await handler(self, chat, parts, cmd):
+            await self.bot.send_message(chat, format_help())
+
+    async def _cmd_status(self, chat: str, parts: list[str], cmd: str) -> bool:
+        snapshots = await self.bus.list_tasks()
+        nodes = await self.bus.list_nodes()
+        requests = await self.bus.list_model_requests()
+        observations = await self.bus.list_observations()
+        await self.bot.send_message(
+            chat,
+            format_status(
+                [s.model_dump() for s in snapshots],
+                [n.model_dump() for n in nodes],
+                requests,
+                observations,
+            ),
+        )
+        return True
+
+    async def _cmd_tasks(self, chat: str, parts: list[str], cmd: str) -> bool:
+        snapshots = await self.bus.list_tasks()
+        filter_state = parts[1].strip() if len(parts) >= 2 else ""
+        await self.bot.send_message(
+            chat, summarize_tasks([s.model_dump() for s in snapshots], filter_state)
+        )
+        return True
+
+    async def _cmd_obslast(self, chat: str, parts: list[str], cmd: str) -> bool:
+        from memnc.observations import format_observations
+
+        observations = await self.bus.list_observations()
+        model = parts[1].strip() if len(parts) >= 2 else None
+        await self.bot.send_message(chat, format_observations(observations, model))
+        return True
+
+    async def _cmd_synergy(self, chat: str, parts: list[str], cmd: str) -> bool:
+        from memnc.synergy import compute_synergy_metrics, format_synergy
+
+        observations = await self.bus.list_observations()
+        limit = 10
+        if len(parts) >= 2 and parts[1].strip().isdigit():
+            limit = int(parts[1].strip())
+        await self.bot.send_message(
+            chat, format_synergy(compute_synergy_metrics(observations), limit)
+        )
+        return True
+
+    async def _cmd_node(self, chat: str, parts: list[str], cmd: str) -> bool:
+        # M11a: query the mesh API, not local state — this is the
+        # first Telegram command routed through mesh.api.request.*.
+        # /node <name> = detail; /node or /nodes = list.
+        try:
+            from .api import api_request
+
+            if len(parts) >= 2:
+                reply = await api_request(self.bus, "node.detail", node_id=parts[1].strip())
+                await self.bot.send_message(chat, format_node_detail(reply["data"]))
+            else:
+                reply = await api_request(self.bus, "node.list")
+                await self.bot.send_message(chat, format_roster(reply["data"]))
+        except RuntimeError as exc:
+            await self.bot.send_message(chat, str(exc))
+        return True
+
+    async def _cmd_roster(self, chat: str, parts: list[str], cmd: str) -> bool:
+        nodes = await self.bus.list_nodes()
+        await self.bot.send_message(chat, format_roster([n.model_dump() for n in nodes]))
+        return True
+
+    async def _cmd_snapshot(self, chat: str, parts: list[str], cmd: str) -> bool:
+        if len(parts) < 2:
+            return False
+        tid = await self._resolve_task(chat, parts[1])
+        if tid:
+            snapshot = await self.bus.get_snapshot(tid)
+            if snapshot is None:
+                await self.bot.send_message(chat, f"task not found: {parts[1]}")
+            else:
+                formatter = format_trace if cmd == "trace" else format_task
+                await self.bot.send_message(chat, formatter(snapshot.model_dump()))
+        return True
+
+    async def _cmd_mreqs(self, chat: str, parts: list[str], cmd: str) -> bool:
+        requests = await self.bus.list_model_requests()
+        await self.bot.send_message(chat, format_model_requests(requests))
+        return True
+
+    async def _cmd_mrep(self, chat: str, parts: list[str], cmd: str) -> bool:
+        # T7: model reputation (critic verdict streaks, retirements).
+        reps = await self.bus.list_reputation()
+        if not reps:
+            await self.bot.send_message(chat, "no reputation entries")
+        else:
+            lines = ["model | appr | rej | streak | retired"]
+            for r in reps:
+                lines.append(
+                    f"{r.model} | {r.approvals} | {r.rejections} "
+                    f"| {r.consecutive_rejections} "
+                    f"| {'yes' if r.retired else 'no'}"
+                )
+            await self.bot.send_message(chat, "\n".join(lines))
+        return True
+
+    async def _cmd_model_decision(self, chat: str, parts: list[str], cmd: str) -> bool:
+        if len(parts) < 2:
+            return False
+        await self._decide(chat, cmd, parts[1].lstrip("#").strip())
+        return True
+
+    async def _cmd_gate(self, chat: str, parts: list[str], cmd: str) -> bool:
+        # T3 task approval gate (distinct from T7.5 /approve model requests)
+        if len(parts) < 3 or parts[1] not in ("approve", "reject"):
+            return False
+        tid = await self._resolve_task(chat, parts[2])
+        if tid:
+            await self._control(chat, "decide", f"{tid} {parts[1]}")
+        return True
+
+    async def _cmd_task_control(self, chat: str, parts: list[str], cmd: str) -> bool:
+        if cmd == "submit" and len(parts) < 2:
+            # 14.11 item 11 (drafted submit): /submit with no argument
+            # arms the guided flow and asks for the task text via the
+            # Bot API question mode (ForceReply). The next plain message
+            # from this chat is taken as the task text.
+            self._pending_submit.add(chat)
             await self.bot.send_message(
                 chat,
-                format_status(
-                    [s.model_dump() for s in snapshots],
-                    [n.model_dump() for n in nodes],
-                    requests,
-                    observations,
-                ),
+                "Send the task text in your next message (any /command aborts the draft).",
+                markup={"force_reply": True, "selective": True},
             )
-        elif cmd == "tasks":
-            snapshots = await self.bus.list_tasks()
-            filter_state = parts[1].strip() if len(parts) >= 2 else ""
-            await self.bot.send_message(
-                chat, summarize_tasks([s.model_dump() for s in snapshots], filter_state)
-            )
-        elif cmd == "obslast":
-            from memnc.observations import format_observations
+            return True
+        self._pending_submit.discard(chat)
+        argument, model_override = _task_argument(cmd, parts)
+        if cmd in ("cancel", "retry") and argument:
+            tid = await self._resolve_task(chat, argument)
+            if not tid:
+                return True
+            argument = tid
+        if model_override == "__missing__":
+            await self.bot.send_message(chat, "usage: /retry <task-id> --model <name>")
+            return True
+        await self._control(chat, cmd, argument, model_override=model_override)
+        return True
 
-            observations = await self.bus.list_observations()
-            model = parts[1].strip() if len(parts) >= 2 else None
-            await self.bot.send_message(chat, format_observations(observations, model))
-        elif cmd == "synergy":
-            from memnc.synergy import compute_synergy_metrics, format_synergy
+    async def _cmd_stop_worker(self, chat: str, parts: list[str], cmd: str) -> bool:
+        if len(parts) < 3 or parts[1].lower() != "worker":
+            return False
+        await self._control(chat, "stop_worker", parts[2])
+        return True
 
-            observations = await self.bus.list_observations()
-            limit = 10
-            if len(parts) >= 2 and parts[1].strip().isdigit():
-                limit = int(parts[1].strip())
-            await self.bot.send_message(
-                chat, format_synergy(compute_synergy_metrics(observations), limit)
-            )
-        elif cmd in ("node", "nodes"):
-            # M11a: query the mesh API, not local state — this is the
-            # first Telegram command routed through mesh.api.request.*.
-            # /node <name> = detail; /node or /nodes = list.
-            try:
-                from .api import api_request
-
-                if len(parts) >= 2:
-                    reply = await api_request(self.bus, "node.detail", node_id=parts[1].strip())
-                    await self.bot.send_message(chat, format_node_detail(reply["data"]))
-                else:
-                    reply = await api_request(self.bus, "node.list")
-                    await self.bot.send_message(chat, format_roster(reply["data"]))
-            except RuntimeError as exc:
-                await self.bot.send_message(chat, str(exc))
-        elif cmd == "roster":
-            nodes = await self.bus.list_nodes()
-            await self.bot.send_message(chat, format_roster([n.model_dump() for n in nodes]))
-        elif cmd == "trace" and len(parts) >= 2:
-            tid = await self._resolve_task(chat, parts[1])
-            if tid:
-                snapshot = await self.bus.get_snapshot(tid)
-                if snapshot is None:
-                    await self.bot.send_message(chat, f"task not found: {parts[1]}")
-                else:
-                    await self.bot.send_message(chat, format_trace(snapshot.model_dump()))
-        elif cmd == "state" and len(parts) >= 2:
-            tid = await self._resolve_task(chat, parts[1])
-            if tid:
-                snapshot = await self.bus.get_snapshot(tid)
-                if snapshot is None:
-                    await self.bot.send_message(chat, f"task not found: {parts[1]}")
-                else:
-                    await self.bot.send_message(chat, format_task(snapshot.model_dump()))
-        elif cmd == "mreqs":
-            requests = await self.bus.list_model_requests()
-            await self.bot.send_message(chat, format_model_requests(requests))
-        elif cmd == "mrep":
-            # T7: model reputation (critic verdict streaks, retirements).
-            reps = await self.bus.list_reputation()
-            if not reps:
-                await self.bot.send_message(chat, "no reputation entries")
-            else:
-                lines = ["model | appr | rej | streak | retired"]
-                for r in reps:
-                    lines.append(
-                        f"{r.model} | {r.approvals} | {r.rejections} "
-                        f"| {r.consecutive_rejections} "
-                        f"| {'yes' if r.retired else 'no'}"
-                    )
-                await self.bot.send_message(chat, "\n".join(lines))
-        elif cmd in ("approve", "reject") and len(parts) >= 2:
-            await self._decide(chat, cmd, parts[1].lstrip("#").strip())
-        elif cmd == "gate" and len(parts) >= 3 and parts[1] in ("approve", "reject"):
-            # T3 task approval gate (distinct from T7.5 /approve model requests)
-            tid = await self._resolve_task(chat, parts[2])
-            if tid:
-                await self._control(chat, "decide", f"{tid} {parts[1]}")
-        elif cmd in ("submit", "cancel", "retry"):
-            if cmd == "submit" and len(parts) < 2:
-                # 14.11 item 11 (drafted submit): /submit with no argument
-                # arms the guided flow and asks for the task text via the
-                # Bot API question mode (ForceReply). The next plain message
-                # from this chat is taken as the task text.
-                self._pending_submit.add(chat)
-                await self.bot.send_message(
-                    chat,
-                    "Send the task text in your next message (any /command"
-                    " aborts the draft).",
-                    markup={"force_reply": True, "selective": True},
-                )
-                return
-            self._pending_submit.discard(chat)
-            if cmd == "submit":
-                # task text may contain multiple words -- keep them all
-                argument = " ".join(parts[1:]) if len(parts) >= 2 else ""
-            else:
-                argument = parts[1] if len(parts) >= 2 else ""
-            if cmd == "retry" and len(parts) >= 3:
-                # Retry flags ride in the third split part ("--model <name>").
-                argument = f"{argument} {parts[2]}"
-            model_override = ""
-            if cmd == "retry":
-                # Retry-with-intent: "/retry <id> --model <name>" reruns the
-                # task on a different model; plain "/retry <id>" keeps the old.
-                words = argument.split()
-                if "--model" in words:
-                    idx = words.index("--model")
-                    if idx + 1 < len(words):
-                        model_override = words[idx + 1]
-                        words = words[:idx] + words[idx + 2 :]
-                    else:
-                        model_override = "__missing__"
-                if words:
-                    argument = words[0]
-            if cmd in ("cancel", "retry") and argument:
-                tid = await self._resolve_task(chat, argument)
-                if not tid:
-                    return
-                argument = tid
-            if model_override == "__missing__":
-                await self.bot.send_message(chat, "usage: /retry <task-id> --model <name>")
-                return
-            await self._control(chat, cmd, argument, model_override=model_override)
-        elif cmd == "stop" and len(parts) >= 3 and parts[1].lower() == "worker":
-            await self._control(chat, "stop_worker", parts[2])
-        else:
-            await self.bot.send_message(chat, format_help())
+    _COMMANDS = {
+        "status": _cmd_status,
+        "tasks": _cmd_tasks,
+        "obslast": _cmd_obslast,
+        "synergy": _cmd_synergy,
+        "node": _cmd_node,
+        "nodes": _cmd_node,
+        "roster": _cmd_roster,
+        "trace": _cmd_snapshot,
+        "state": _cmd_snapshot,
+        "mreqs": _cmd_mreqs,
+        "mrep": _cmd_mrep,
+        "approve": _cmd_model_decision,
+        "reject": _cmd_model_decision,
+        "gate": _cmd_gate,
+        "submit": _cmd_task_control,
+        "cancel": _cmd_task_control,
+        "retry": _cmd_task_control,
+        "stop": _cmd_stop_worker,
+    }
 
     # -- T2: human intervention — Telegram is an M11b API client --------------
     async def _resolve_task(self, chat: str, prefix: str) -> str:
@@ -822,7 +878,7 @@ class TelegramObserver:
             shown = ", ".join(f"#{c[:12]}" for c in candidates[:5])
             more = f" (+{len(candidates) - 5} more)" if len(candidates) > 5 else ""
             await self.bot.send_message(chat, f"ambiguous prefix {prefix}: {shown}{more}")
-        elif len(prefix.lstrip('#').strip()) < MIN_TASK_PREFIX:
+        elif len(prefix.lstrip("#").strip()) < MIN_TASK_PREFIX:
             await self.bot.send_message(
                 chat, f"prefix too short ({prefix}) — use at least {MIN_TASK_PREFIX} chars"
             )
@@ -999,9 +1055,7 @@ class TelegramObserver:
             return
         try:
             await self.bot.answer_callback(cq.get("id", ""))
-            await self.handle_callback(
-                chat, message.get("message_id"), str(cq.get("data", ""))
-            )
+            await self.handle_callback(chat, message.get("message_id"), str(cq.get("data", "")))
         except Exception as exc:  # noqa: BLE001
             log.warning("callback failed: %s", _redact(str(exc), self.bot.token))
             await self.bot.send_message(chat, "error handling button")
@@ -1029,7 +1083,9 @@ class BotAPI:
         self.poll_timeout_s = poll_timeout_s
         self._client = httpx.AsyncClient(timeout=60.0)
 
-    async def send_message(self, chat: str, text: str, markup: dict[str, Any] | None = None) -> None:
+    async def send_message(
+        self, chat: str, text: str, markup: dict[str, Any] | None = None
+    ) -> None:
         payload: dict[str, Any] = {"chat_id": chat, "text": text[:4000]}
         if markup is not None:
             payload["reply_markup"] = markup
