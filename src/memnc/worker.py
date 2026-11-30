@@ -795,8 +795,12 @@ class Worker:
     async def _run(self, envelope: Envelope, snapshot: TaskSnapshot) -> ResultPayload:
         """Run one role step; stamp the executed model onto the result (T4)."""
         result = await self._run_impl(envelope, snapshot)
-        result.model = self.settings.model_for(envelope.role or self.role)
+        result.model = self._command_model(envelope, envelope.role or self.role)
         return result
+
+    def _command_model(self, envelope: Envelope, role: Role) -> str:
+        """The model a command runs on: its dispatch override, else the role default."""
+        return (envelope.payload or {}).get("model_override") or self.settings.model_for(role)
 
     async def _run_consult(
         self, envelope: Envelope, role: Role, model: str, consult: dict
@@ -847,7 +851,7 @@ class Worker:
         role = envelope.role or self.role
         # Retry-with-intent: an explicit model override on the snapshot wins
         # over the worker's role default.
-        model = (envelope.payload or {}).get("model_override") or self.settings.model_for(role)
+        model = self._command_model(envelope, role)
         # M16 mesh-clarify: this command is a peer consult, not a role run.
         consult = (envelope.payload or {}).get("consult")
         if consult:
