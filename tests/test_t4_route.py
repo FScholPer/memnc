@@ -26,19 +26,6 @@ from memnc.schema import (
 from memnc.worker import Worker
 
 
-class _ModelBackend:
-    """Records the model of every chat call and answers with an empty coder result."""
-
-    def __init__(self):
-        self.models: list[str] = []
-
-    async def chat(self, messages, tools=None, model=None, **kwargs):
-        self.models.append(model)
-        return SimpleNamespace(
-            content=json.dumps({"summary": "done", "files": []}), tool_calls=[], raw={}
-        )
-
-
 async def _capture_publish(self, subject, envelope):  # type: ignore[no-untyped-def]
     self.events.append(("publish", subject))
     self.published = getattr(self, "published", [])
@@ -97,8 +84,20 @@ def test_worker_records_route_on_advance():
     assert stored.route == {"coder": f"{settings.node_name}:{settings.model_coder}"}
 
 
-def test_model_override_is_the_model_stamped_on_result(tmp_path):
+def test_model_override_is_the_model_stamped_on_result(tmp_path, monkeypatch):
     """A command run on an override (retry or rotation) records the model that ran."""
+    import memnc.worker as worker_mod
+
+    ran_on: list[str] = []
+
+    async def fake_run_agent(**kwargs):
+        ran_on.append(kwargs["model"])
+        return SimpleNamespace(
+            content=json.dumps({"summary": "done", "files": []}), tool_steps=0, messages=[]
+        )
+
+    # Pinned for this test only: test_clarify patches run_agent without restoring it.
+    monkeypatch.setattr(worker_mod, "run_agent", fake_run_agent)
     settings = Settings(
         role="coder",
         node_name="node-a",
@@ -107,9 +106,8 @@ def test_model_override_is_the_model_stamped_on_result(tmp_path):
         mcp_enabled=False,
         workspace_root=str(tmp_path),
     )
-    backend = _ModelBackend()
     bus = FakeBus()
-    worker = Worker(settings, backend=backend, tools=None, bus=bus)  # type: ignore[arg-type]
+    worker = Worker(settings, tools=None, bus=bus)  # type: ignore[arg-type]
     snapshot = _snapshot("route-4")
     bus.snapshots[snapshot.task_id] = snapshot
     envelope = Envelope(
@@ -122,7 +120,7 @@ def test_model_override_is_the_model_stamped_on_result(tmp_path):
 
     stamped = asyncio.run(worker._run(envelope, snapshot))
 
-    assert backend.models == ["override-coder"]
+    assert ran_on == ["override-coder"]
     assert stamped.model == "override-coder"
 
 
