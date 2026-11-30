@@ -3268,3 +3268,14 @@ micro-service API instead.
 **Not verified:** the individual claims in the sources above, beyond the abstracts shown by search.
 Membership lists are as published on the foundation pages at the time of the search.
 
+## 23. Per-role tool scope (2026-11-30)
+
+Finding: planner and critic were offered `write_file` and `run_shell`, and dispatch
+accepted any tool name the model emitted. AGENTS.md says tool scope is per role.
+
+Change: `roles.ROLE_TOOLS` lists the tools each role may use (deny by default; `mesh_submit`
+is built in and bounded by `max_submit_depth`). The worker offers each role only its
+tools, and refuses a disallowed call at dispatch without running it.
+
+Status: built and tested in the branch; CI on the PR is the evidence. Live check: not run.
+
