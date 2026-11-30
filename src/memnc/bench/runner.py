@@ -229,7 +229,11 @@ class BenchEngine:
             {"role": "user", "content": user_prompt},
         ]
         result = await self.backend.chat(
-            messages, tools=None, model=model, temperature=temperature
+            messages,
+            tools=None,
+            model=model,
+            temperature=temperature,
+            num_predict=self.settings.num_predict,
         )
         content = result.content
         usage = result.raw.get("usage") or {}
