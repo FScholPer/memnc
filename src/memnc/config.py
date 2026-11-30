@@ -316,6 +316,12 @@ class Settings(BaseSettings):
     # planner_max_tool_steps are the *initial* values only; the mesh learns
     # the actual budget from outcome feedback and persists it.
     adaptive_budgets: bool = True
+    # T6.8: capacity routing (plan §6.5). When on, every step records one
+    # outcome against its node:model route, and model rotation, the failure
+    # card suggestion and dispatch-time model choice read the profiles
+    # (Thompson over proven routes, a 5 % candidate share). Off by default:
+    # routing is unchanged until a node opts in.
+    capacity_routing: bool = False
 
     log_level: str = "INFO"
     # Bench checkers import model-written code. Off by default; a node that

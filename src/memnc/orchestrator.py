@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import acl, clarify, journal
+from . import acl, capacity, clarify, journal
 from .acl import check_registry_write
 from .api import ApiServer
 from .bus import Bus
@@ -744,6 +744,7 @@ class Orchestrator:
                 and snapshot.plan is not None
                 and len(snapshot.plan.plan) >= 2
             ):
+                await self._record_capacity(envelope, payload, event)
                 await self._fanout(snapshot)
                 return
             if event.ok and event.type == "result":
@@ -752,6 +753,7 @@ class Orchestrator:
                 # replayable via /trace or `meshctl trace`.
                 await self._emit_debate(snapshot, envelope.role)
 
+        await self._record_capacity(envelope, payload, event)
         log.info(
             "result received",
             extra={
@@ -773,6 +775,26 @@ class Orchestrator:
         if envelope.node:
             # visibility for meshctl tail: which node executed this stage
             await self.bus.emit_event(snapshot, "result.executed_on", envelope.node)
+
+    async def _record_capacity(
+        self, envelope: Envelope, payload: ResultPayload, event: Event
+    ) -> None:
+        """T6.8: one capacity outcome for the node:model route that ran this step.
+
+        A step is a success when the worker returned ok and the critic did not
+        reject it. Off unless Settings.capacity_routing is set; best effort.
+        """
+        if not self.settings.capacity_routing or not payload.model:
+            return
+        route = f"{envelope.node or '?'}:{payload.model}"
+        ok = event.ok and event.approved is not False
+        now = time.time()
+        try:
+            existing = await self.bus.get_capacity(route)
+            profile = existing if existing is not None else capacity.new_profile(route, now)
+            await self.bus.record_capacity(route, capacity.record(profile, ok, now))
+        except Exception:  # noqa: BLE001 - capacity bookkeeping is best effort
+            log.warning("capacity record failed", extra={"route": route}, exc_info=True)
 
     async def _emit_debate(self, snapshot: TaskSnapshot, role: Role) -> None:
         """T5: delegate the debate stream to the shared bus helper."""
