@@ -3307,3 +3307,27 @@ path. `src/memnc/capacity.py` (T6.7) is written but not committed and has no tes
 fails on macOS because it reads `/proc`, which is Linux-only. CI runs on Linux. Making it portable is open.
 
 **Process.** Follow-up work goes onto `review/deep-check`, which is PR #50, so the owner reviews one PR.
+
+## 25. Implementation pass on PR #50 (2026-11-30)
+
+**Merge.** `main` had moved (PR #49 merged). The only conflict was in this log: both branches
+appended a section at the end. Both sections are kept, in order (§23, then §24).
+
+**T11.13, NATS bind address.** Client and cluster ports in `docker-compose.yml` now bind to
+`${NATS_BIND:-127.0.0.1}`. Plan §21.2 asks for loopback by default. The monitoring port was
+already loopback. Checked with `docker compose config`: the default publishes on 127.0.0.1, and
+`NATS_BIND=0.0.0.0` publishes on all interfaces. Consequence: a multi-host hub must set
+`NATS_BIND` to its LAN address, or other nodes lose the connection on the next restart. Live check
+on the owner's hub is still open.
+
+**T6.7, capacity profile.** `capacity.py` committed with 7 tests. The numbers were checked:
+20/20 gives a Wilson lower bound of 0.839, 15/20 clears 0.5 and 14/20 does not. A proven route
+with 20 passes needs 40 failures before it drops below 0.3. Wiring into the roster is T6.8.
+
+**Telegram.** `handle_command` split into a table of per-command handlers. A differential run over
+216 cases matches the old function on messages, calls, reads, draft state and raised errors.
+
+**T11.28.** PR #49 is on `main`, so the row is ✅.
+
+**Open:** `agent.run_agent`, the worker run path, `orchestrator._on_control`, and the live check of
+NATS binding.
