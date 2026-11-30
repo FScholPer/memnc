@@ -111,6 +111,7 @@ def normalize_adversarial_verdict(data: dict[str, Any]) -> dict[str, Any]:
         return out
     return data
 
+
 CODER_SELF_CRITIQUE_PROMPT = (
     "You are reviewing your OWN implementation against the task. "
     "Do not rewrite code yet. Identify concrete defects by inspecting the "
@@ -124,6 +125,7 @@ CODER_SELF_CRITIQUE_PROMPT = (
 # --------------------------------------------------------------------------
 # Output parsing (tolerant: models add fences / prose despite instructions)
 # --------------------------------------------------------------------------
+
 
 def extract_json(text: str) -> dict[str, Any] | None:
     """Return the first JSON object found in ``text`` or None."""
@@ -170,6 +172,7 @@ def _files_from_payload(data: dict[str, Any] | None) -> dict[str, str]:
 # Result records
 # --------------------------------------------------------------------------
 
+
 @dataclass
 class RunResult:
     run_id: str
@@ -199,12 +202,11 @@ class RunResult:
 # Engine
 # --------------------------------------------------------------------------
 
+
 class BenchEngine:
     """Executes bench tasks under one of the three arms, fully inproc."""
 
-    def __init__(
-        self, settings: Settings | None = None, record_solutions: bool = False
-    ):
+    def __init__(self, settings: Settings | None = None, record_solutions: bool = False):
         self.settings = settings or Settings()
         self.record_solutions = record_solutions
         # Pheromone field for arm P, seeded lazily from the measured full run.
@@ -275,9 +277,7 @@ class BenchEngine:
         assert arm in ARMS, f"unknown arm {arm!r}"
         temperature = REP_TEMPERATURES[rep % len(REP_TEMPERATURES)]
         run_id = f"{task.id}__{arm}{rep}"
-        result = RunResult(
-            run_id=run_id, arm=arm, task_id=task.id, tier=task.tier, rep=rep
-        )
+        result = RunResult(run_id=run_id, arm=arm, task_id=task.id, tier=task.tier, rep=rep)
         workdir = workroot / run_id
         started = time.monotonic()
         files: dict[str, str] = {}
@@ -324,9 +324,7 @@ class BenchEngine:
             result.output_files = len(files)
             self._materialize(workdir, files)
             for _round_no in range(1, REFLECTION_ROUNDS + 1):
-                verdict, t_in, t_out = await self._self_critique(
-                    task, files, temperature
-                )
+                verdict, t_in, t_out = await self._self_critique(task, files, temperature)
                 result.llm_calls += 1
                 result.tokens_in += t_in
                 result.tokens_out += t_out
@@ -478,9 +476,7 @@ class BenchEngine:
 
         # 3) critic loop (max MAX_REVISIONS revisions, first approval wins)
         for revision in range(1, MAX_REVISIONS + 1):
-            critique, t_in, t_out = await self._critic_call(
-                task, plan, files, temperature
-            )
+            critique, t_in, t_out = await self._critic_call(task, plan, files, temperature)
             result.llm_calls += 1
             result.tokens_in += t_in
             result.tokens_out += t_out
@@ -643,6 +639,7 @@ class BenchEngine:
 # Suite driver + report
 # --------------------------------------------------------------------------
 
+
 def build_suite(arms: list[str], reps: int, tiers: list[str] | None = None) -> list[dict[str, Any]]:
     """Cross product arms x tasks x reps in deterministic order."""
     suite: list[dict[str, Any]] = []
@@ -670,6 +667,7 @@ def wilson_interval(successes: int, total: int, z: float = 1.96) -> tuple[float,
 
 def write_report(results: list[RunResult], path: Path) -> str:
     """Render bench-report.md and return it as text."""
+
     def group(rows: list[RunResult]) -> dict[str, list[RunResult]]:
         out: dict[str, list[RunResult]] = {}
         for row in rows:
@@ -773,6 +771,18 @@ async def run_suite(
         return await _run_suite(arms, reps, tiers, out_path, report_path, limit)
 
 
+def _load_done(out_path: Path) -> dict[str, RunResult]:
+    """Runs already recorded in the results file, keyed by run_id (resume support)."""
+    if not out_path.exists():
+        return {}
+    done: dict[str, RunResult] = {}
+    for line in out_path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            row = RunResult(**json.loads(line))
+            done[row.run_id] = row
+    return done
+
+
 async def _run_suite(
     arms: list[str],
     reps: int,
@@ -788,18 +798,30 @@ async def _run_suite(
     engine = BenchEngine()
     workroot = Path(tempfile.gettempdir()) / "memnc-bench" / time.strftime("%Y%m%d-%H%M%S")
     results: list[RunResult] = []
+    done = _load_done(out_path)
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         for i, spec in enumerate(suite, start=1):
-            print(f"[{i}/{len(suite)}] arm {spec['arm']} rep {spec['rep']} "
-                  f"{spec['task'].id} ({spec['task'].tier}) ...", flush=True)
+            run_id = f"{spec['task'].id}__{spec['arm']}{spec['rep']}"
+            if run_id in done:
+                results.append(done[run_id])
+                print(
+                    f"[{i}/{len(suite)}] {run_id} already in {out_path.name}, skipped", flush=True
+                )
+                continue
+            print(
+                f"[{i}/{len(suite)}] arm {spec['arm']} rep {spec['rep']} "
+                f"{spec['task'].id} ({spec['task'].tier}) ...",
+                flush=True,
+            )
             row = await engine.run_task(spec["task"], spec["arm"], spec["rep"], workroot)
             results.append(row)
             with out_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(asdict(row)) + "\n")
             print(
                 f"    -> {'PASS' if row.success else 'FAIL'}"
-                f" ({row.elapsed_s}s, {row.llm_calls} calls)", flush=True,
+                f" ({row.elapsed_s}s, {row.llm_calls} calls)",
+                flush=True,
             )
     finally:
         await engine.close()

@@ -81,8 +81,8 @@ def _reference_files(task_id: str) -> dict[str, str]:
 
 def test_extract_json_plain_and_fenced_and_prose() -> None:
     assert extract_json('{"a": 1}') == {"a": 1}
-    assert extract_json("```json\n{\"a\": 2}\n```") == {"a": 2}
-    assert extract_json("Here you go:\n{\"a\": 3}\ndone.") == {"a": 3}
+    assert extract_json('```json\n{"a": 2}\n```') == {"a": 2}
+    assert extract_json('Here you go:\n{"a": 3}\ndone.') == {"a": 3}
     assert extract_json("") is None
     assert extract_json("no json here") is None
 
@@ -123,9 +123,9 @@ def test_run_task_arm_b_stops_on_approval(tmp_path: Path, monkeypatch) -> None:
         monkeypatch,
         [
             _coder_payload({"stale.py": "x = 1"}),  # first pass (wrong)
-            _verdict(False, ["wrong file"]),        # reflection round 1
-            _coder_payload(files),                  # revision
-            _verdict(True),                         # reflection round 2 approves
+            _verdict(False, ["wrong file"]),  # reflection round 1
+            _coder_payload(files),  # revision
+            _verdict(True),  # reflection round 2 approves
         ],
     )
     result = asyncio.run(engine.run_task(task, "B", 1, tmp_path))
@@ -141,12 +141,12 @@ def test_run_task_arm_b_caps_at_three_rounds(tmp_path: Path, monkeypatch) -> Non
         monkeypatch,
         [
             _coder_payload({"bad.py": "x = 1"}),
-            _verdict(False, ["a"]),   # round 1
+            _verdict(False, ["a"]),  # round 1
             _coder_payload({"bad.py": "x = 1"}),
-            _verdict(False, ["b"]),   # round 2
+            _verdict(False, ["b"]),  # round 2
             _coder_payload({"bad.py": "x = 1"}),
-            _verdict(False, ["c"]),   # round 3
-            _coder_payload(files),    # revision after round 3 (last chance)
+            _verdict(False, ["c"]),  # round 3
+            _coder_payload(files),  # revision after round 3 (last chance)
         ],
     )
     result = asyncio.run(engine.run_task(task, "B", 0, tmp_path))
@@ -161,11 +161,11 @@ def test_run_task_arm_c_critic_loop(tmp_path: Path, monkeypatch) -> None:
     engine = _engine(
         monkeypatch,
         [
-            json.dumps({"steps": ["step1"]}),        # planner
-            _coder_payload({"bad.py": "x = 1"}),     # coder pass 1
-            _verdict(False, ["broken"]),             # critic rejects
-            _coder_payload(files),                   # revision 1
-            _verdict(True),                          # critic approves
+            json.dumps({"steps": ["step1"]}),  # planner
+            _coder_payload({"bad.py": "x = 1"}),  # coder pass 1
+            _verdict(False, ["broken"]),  # critic rejects
+            _coder_payload(files),  # revision 1
+            _verdict(True),  # critic approves
         ],
     )
     result = asyncio.run(engine.run_task(task, "C", 2, tmp_path))
@@ -203,6 +203,7 @@ def test_write_report_has_arm_rows(tmp_path: Path) -> None:
     assert path.exists()
     assert "single-shot" in text and "mesh" in text
     assert "95% CI" in text
+
 
 # -- arm D: adversarial critic (docs/roadmap.md D1) -------------------
 
@@ -247,9 +248,9 @@ def test_run_task_arm_d_approves_with_evidence(tmp_path: Path, monkeypatch) -> N
     engine = _engine(
         monkeypatch,
         [
-            json.dumps({"steps": ["step1"]}),        # planner
-            _coder_payload(files),                    # coder pass 1
-            evidenced,                                # adversarial critic approves
+            json.dumps({"steps": ["step1"]}),  # planner
+            _coder_payload(files),  # coder pass 1
+            evidenced,  # adversarial critic approves
         ],
     )
     result = asyncio.run(engine.run_task(task, "D", 0, tmp_path))
@@ -263,17 +264,15 @@ def test_run_task_arm_d_rejects_unevidenced_approval(tmp_path: Path, monkeypatch
     task = get_task("easy_palindrome")
     files = _reference_files(task.id)
     bare_approval = _verdict(True)
-    evidenced = json.dumps(
-        {"approved": True, "tried": ["zero", "negative"], "issues": []}
-    )
+    evidenced = json.dumps({"approved": True, "tried": ["zero", "negative"], "issues": []})
     engine = _engine(
         monkeypatch,
         [
-            json.dumps({"steps": ["step1"]}),        # planner
-            _coder_payload(files),                    # coder pass 1
-            bare_approval,                            # unevidenced -> forced reject
-            _coder_payload(files),                    # revision 1
-            evidenced,                                # evidenced approval ends loop
+            json.dumps({"steps": ["step1"]}),  # planner
+            _coder_payload(files),  # coder pass 1
+            bare_approval,  # unevidenced -> forced reject
+            _coder_payload(files),  # revision 1
+            evidenced,  # evidenced approval ends loop
         ],
     )
     result = asyncio.run(engine.run_task(task, "D", 0, tmp_path))
@@ -289,15 +288,27 @@ def test_run_task_arm_d_caps_at_two_rounds(tmp_path: Path, monkeypatch) -> None:
     engine = _engine(
         monkeypatch,
         [
-            json.dumps({"steps": ["step1"]}),   # planner
+            json.dumps({"steps": ["step1"]}),  # planner
             _coder_payload({"bad.py": "x = 1"}),  # pass 1
-            rejection,                          # round 1 reject
+            rejection,  # round 1 reject
             _coder_payload(files),
-            rejection,                          # round 2 reject
-            _coder_payload(files),              # revision 2 (last, no re-review)
+            rejection,  # round 2 reject
+            _coder_payload(files),  # revision 2 (last, no re-review)
         ],
     )
     result = asyncio.run(engine.run_task(task, "D", 0, tmp_path))
     # capped: 2 revisions, then the loop ends without another critique call
     assert result.revisions == 2
     assert result.llm_calls == 6
+
+
+def test_load_done_reads_back_saved_runs(tmp_path):
+    from dataclasses import asdict
+
+    from memnc.bench.runner import RunResult, _load_done
+
+    row = RunResult(run_id="hard_bst__A0", arm="A", task_id="hard_bst", tier="hard", rep=0)
+    path = tmp_path / "runs.jsonl"
+    path.write_text(json.dumps(asdict(row)) + "\n", encoding="utf-8")
+    assert _load_done(path) == {"hard_bst__A0": row}
+    assert _load_done(tmp_path / "missing.jsonl") == {}
