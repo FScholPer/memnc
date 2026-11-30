@@ -70,6 +70,7 @@ def _mcp_children() -> list[int]:
     return found
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc"), reason="finds the server child via /proc")
 @pytest.mark.asyncio
 async def test_mcp_client_reconnects_after_server_death(tmp_path):
     """A dead stdio subprocess must not wedge the lane (OOM-kill regression)."""
