@@ -33,7 +33,7 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T11.7 | VRAM reservation released when the task is terminal | WORKING |
 | T11.20 | Live verification of #47 on both nodes (T11.1–T11.7) and the history rewrite (owner for... | SUBMITTED |
 
-### P1 — next (18)
+### P1 — next (20)
 
 | ID | Task | State |
 |---|---|---|
@@ -45,6 +45,8 @@ Generated from the Part I tables by `scripts/board.py`. Edit the rows, not this 
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | SUBMITTED |
 | T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct fa... | SUBMITTED |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan ... | SUBMITTED |
+| T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion... | SUBMITTED |
+| T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candida... | SUBMITTED |
 | T11.12 | Token-mode branch removed from compose (NATS_CONF:? only) — plan §21.4 item 1 | SUBMITTED |
 | T11.13 | NATS bind address: plan §21.2 says loopback by default, compose publishes 4222 and 6222... | SUBMITTED |
 | T11.17 | SSH broker: workers never hold keys; each use needs human approval (Telegram or CLI). A... | SUBMITTED |
@@ -125,7 +127,7 @@ T7.2, T10.5
 | [E3](#e3-backlog-and-scheduling) | Backlog and scheduling | T3.1–T3.10 | 2 |
 | [E4](#e4-task-safety-and-human-in-the-loop) | Task safety and human-in-the-loop (P5) | T4.1–T4.8 | 7 |
 | [E5](#e5-elite-evolution) | ELITE evolution (P6) | T5.1–T5.6 | 0 |
-| [E6](#e6-routing-and-learning) | Routing and learning (P7) | T6.1–T6.6 | 1 |
+| [E6](#e6-routing-and-learning) | Routing and learning (P7) | T6.1–T6.8 | 3 |
 | [E7](#e7-model-intelligence) | Model intelligence | T7.1–T7.5 | 0 |
 | [E8](#e8-operator-surfaces) | Operator surfaces | T8.1–T8.8 | 1 |
 | [E9](#e9-fleet-and-model-serving) | Fleet and model serving | T9.1–T9.11 | 7 |
@@ -205,7 +207,7 @@ Phase 1. The safety valve for everything after it (issue #35, #37 Phase 1B).
 | T4.4 | Blinded critic JSON gate, duplicate-diff escalation | ☐ | **P1** · P5.4 (§19.2) |
 | T4.5 | Confidence-triggered ask (deterministic triggers only in v1) | ☐ | **P1** · P5.6 (§19.2) |
 | T4.6 | `WAIT_INPUT` ask/answer, clarify-before-human, `meshctl answer` | ✅ | §19.1 (built, but slot-parking) |
-| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ☐ | **P1** · extends `failclass.py`; no adaptive learner (adaptive.py stays unwired, deferred) |
+| T4.7 | Typed budget failures: turn limit, step limit, timeout and empty answer are distinct failure kinds, and a retry gets one bounded budget extension | ☐ | **P1** · extends `failclass.py`; the extension comes from the route profile (T6.7, T6.8) |
 | T4.8 | Stuck work escalates through the existing ask/consult path and the review ladder (plan §6.4), not a silent retry; the critic-coder deadlock streak uses the same path | ☐ | **P1** · reuses `clarify.py` (M16) and `critic_streak`; cloud only at the last step of the ladder |
 
 **Exit criteria:** kill -9 a coder mid-task → exactly one `claim.reaped`, one
@@ -241,6 +243,8 @@ once the ledger holds enough tasks to train on.
 | T6.4 | `MODEL_WORLD` role (`Qwen-AgentWorld-35B-A3B`), surprise signal | ⏸ | P7.3 — only item allowed to add hardware · deferred, roadmap §22 |
 | T6.5 | Probes: `THEORIZE → PROBE → VERIFY`, `<2 s`, no side effects | ⏸ | P7.4 · deferred, roadmap §22 |
 | T6.6 | Role LoRAs: trajectory export, training, Fisher-Merge, pinning | ⏸ | P7.5 · deferred, roadmap §22 |
+| T6.7 | Capacity profile per node:model: candidate probation (20 tasks), Wilson-bound promotion, half-life decay | ☐ | **P1** · plan §6.5; pure logic in `capacity.py` first; wiring in T6.8 |
+| T6.8 | Roster and budgets read the profile: Thompson selection over proven routes, 5 % candidate share, per-route step and timeout budgets; per-role budgets become the prior | ☐ | **P1** · plan §6.5 and §6.4; replaces the unwired `adaptive.py` learner |
 
 ## E7 Model intelligence
 
@@ -346,11 +350,11 @@ covered by CI, **not yet run on the live two-node mesh**.
 
 - **P0 — decides the direction:** T3.8 benchmark (single agent vs pipeline on our own tasks);
   T11.20 live checks of PR #47 on two nodes; T1.4 node-c back on the bus.
-- **P1 — next:** E4 (T4.1–T4.8, safety); standards T11.24 (presence) and T11.25 (workload
+- **P1 — next:** E4 (T4.1–T4.8, safety); E6 T6.7–T6.8 (capacity profile and probation, plan §6.5); standards T11.24 (presence) and T11.25 (workload
   identity); T11.17 SSH broker; T11.18 signed messages; T2.6 foreign-agent routing through the standards; T11.26 A2A gateway and T11.27 OpenTelemetry (both raised from P2).
 - **P2 — later:** T8.7 console, T8.8 Hermes through the standards, T9.4–T9.10 fleet work,
   T10.2 distribution, T11.14 digest pins, T11.15 hardening profile.
-- **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T7.4 (LoRA memory),
+- **⏸ deferred (kept, not removed):** E5 (ELITE), E6 except T6.1, T6.7, T6.8, T7.4 (LoRA memory),
   T9.11 (cost model), T3.10 (swarm-to-human legibility). They resume after P0 gives evidence.
 
 The earlier ordering is kept below for reference.
