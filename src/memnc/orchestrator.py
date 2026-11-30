@@ -20,6 +20,7 @@ from .fsutil import apply_artifacts
 from .harnesses.workspace import workspace_listing
 from .observations import TaskObservation, observation_from_snapshot
 from .pheromone import route_strategy, task_type_from_prompt
+from .results import STALE_ROLE, SUPERSEDED, artifact_gate, stale_result
 from .schema import (
     SUBJECT_ALLOC,
     SUBJECT_CMD,
@@ -159,9 +160,7 @@ class Allocator:
             else:
                 self._reserved_mb.pop(node, None)
 
-    def _claim(
-        self, result: AllocResult, task_id: str, size_mb: float
-    ) -> AllocResult:
+    def _claim(self, result: AllocResult, task_id: str, size_mb: float) -> AllocResult:
         if task_id:
             self._claims[task_id] = result.node or ""
         node = result.node or ""
@@ -676,23 +675,19 @@ class Orchestrator:
         if snapshot.next_role:
             return
 
-        last_action = snapshot.last_action or {}
-        expected_role = last_action.get("role")
-        if expected_role and envelope.role and envelope.role.value != expected_role:
+        stale = stale_result(snapshot, envelope)
+        if stale == STALE_ROLE:
+            last_action = snapshot.last_action or {}
             log.warning(
                 "ignoring stale result",
                 extra={
                     "task_id": snapshot.task_id,
-                    "expected": expected_role,
+                    "expected": last_action.get("role"),
                     "got": envelope.role.value,
                 },
             )
             return
-        if (
-            envelope.correlation_id
-            and last_action.get("command_id")
-            and envelope.correlation_id != last_action["command_id"]
-        ):
+        if stale == SUPERSEDED:
             log.info(
                 "ignoring result for superseded command",
                 extra={"task_id": snapshot.task_id},
@@ -704,43 +699,14 @@ class Orchestrator:
         except Exception as exc:  # noqa: BLE001
             log.warning("bad result payload: %s", exc)
             return
-        # 15.4.5 gap 3 + ship-gate V2: the orchestrator has no filesystem
-        # access, so the worker stamps claimed-vs-existing sizes and line
-        # counts. Missing artifacts, thin stub files and empty deliveries
-        # fail the step mechanically instead of passing on the narrative.
+        # 15.4.5 gap 3 + ship-gate V2: missing artifacts, thin stub files and
+        # empty deliveries fail the step mechanically (results.artifact_gate).
         if envelope.role is Role.CODER:
-            sizes = payload.artifact_sizes or {}
-            lines = payload.artifact_lines or {}
-            missing = [p_ for p_, v_ in sizes.items() if v_ < 0]
-            # A worker that does not stamp artifact_lines yet counts as 0
-            # lines per claimed file: an old worker cannot smuggle stubs
-            # past the gate while the rollout is in flight.
-            thin = [
-                f"{p_} ({lines.get(p_, 0)} lines < {self.settings.verify_min_lines})"
-                for p_ in sizes
-                if sizes[p_] >= 0 and lines.get(p_, 0) < self.settings.verify_min_lines
-            ]
-            too_few = (
-                self.settings.verify_min_files > 0 and len(sizes) < self.settings.verify_min_files
+            payload = artifact_gate(
+                payload,
+                self.settings.verify_min_lines,
+                self.settings.verify_min_files,
             )
-            if missing or thin or too_few:
-                reasons = []
-                if missing:
-                    reasons.append(
-                        "claimed artifacts missing from workspace: " + ", ".join(missing)
-                    )
-                if thin:
-                    reasons.append("deliverables below verify_min_lines: " + ", ".join(thin))
-                if too_few:
-                    reasons.append(
-                        f"only {len(sizes)} artifacts claimed, verify_min_files="
-                        f"{self.settings.verify_min_files}"
-                    )
-                payload = ResultPayload(
-                    ok=False,
-                    error="; ".join(reasons),
-                    tool_steps=payload.tool_steps,
-                )
 
         snapshot.seen_result_ids.append(envelope.id)
         snapshot.seen_result_ids = snapshot.seen_result_ids[-50:]
